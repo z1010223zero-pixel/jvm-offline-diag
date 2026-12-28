@@ -20,8 +20,10 @@ import java.util.Set;
 
 /**
  * Deterministic lock analyzer for single-dump verified deadlocks and lock contention hotspots.
- * Runs independently on each dump so verified deadlocks are still reported even when multi-dump
- * comparability is INCOMPARABLE (DOT-002).
+ * - Runs independently on each dump (DOT-002).
+ * - Uses unique per-dump thread instance keys (tid / nid+index / index) as graph nodes so
+ *   distinct threads sharing a display name can never fold an acyclic chain into a false cycle (DOT-004).
+ * - Redacts all exported thread names, summaries, and excerpts when redact=true (DOT-005).
  */
 public final class LockAnalyzer {
 
@@ -36,7 +38,13 @@ public final class LockAnalyzer {
         Map<String, EvidenceItem> evidence = new LinkedHashMap<>();
 
         for (ParsedDump dump : dumps) {
-            Set<String> reportedDeadlockThreadKeys = new HashSet<>();
+            Set<String> reportedDeadlockKeys = new HashSet<>();
+            Map<String, ParsedThread> byInstanceKey = new LinkedHashMap<>();
+            Map<String, List<ParsedThread>> byDisplayName = new HashMap<>();
+            for (ParsedThread t : dump.threads()) {
+                byInstanceKey.put(threadInstanceKey(t), t);
+                byDisplayName.computeIfAbsent(t.name(), k -> new ArrayList<>()).add(t);
+            }
 
             // 1. JVM-reported deadlock sections (highest-certainty confirmed fact)
             int dlIdx = 0;
@@ -56,15 +64,24 @@ public final class LockAnalyzer {
 
                 List<String> evIds = new ArrayList<>();
                 evIds.add(evId);
-                Map<String, ParsedThread> byName = indexByName(dump.threads());
+                List<String> redactedInvolvedNames = Redactor.redactList(dl.involvedThreads(), redact);
                 List<Map<String, Object>> cycleNodes = new ArrayList<>();
+                List<String> involvedInstanceKeys = new ArrayList<>();
+
                 for (String tName : dl.involvedThreads()) {
-                    ParsedThread pt = byName.get(tName);
-                    if (pt != null) {
+                    List<ParsedThread> matches = byDisplayName.getOrDefault(tName, List.of());
+                    for (ParsedThread pt : matches) {
+                        if (pt.waitingToLockIds().isEmpty() && pt.lockedIds().isEmpty() && matches.size() > 1) {
+                            continue;
+                        }
                         String tEvId = registerThreadEvidence(dump, pt, redact, evidence);
-                        evIds.add(tEvId);
+                        if (!evIds.contains(tEvId)) {
+                            evIds.add(tEvId);
+                        }
+                        involvedInstanceKeys.add(threadInstanceKey(pt));
                         Map<String, Object> node = new LinkedHashMap<>();
-                        node.put("thread_name", pt.name());
+                        node.put("thread_name", Redactor.redact(pt.name(), redact));
+                        node.put("tid", pt.tid());
                         node.put("nid", pt.nid());
                         node.put("locked_ids", pt.lockedIds());
                         node.put("waiting_to_lock_ids", pt.waitingToLockIds());
@@ -74,20 +91,22 @@ public final class LockAnalyzer {
 
                 Map<String, Object> details = new LinkedHashMap<>();
                 details.put("source_file_id", dump.sourceFileId());
-                details.put("involved_threads", dl.involvedThreads());
+                details.put("involved_threads", redactedInvolvedNames);
                 details.put("cycle_nodes", cycleNodes);
 
                 facts.add(new ConfirmedFact(
                         "JVM_REPORTED_DEADLOCK",
                         "JVM reported Java-level deadlock in " + dump.sourceFileId()
-                                + " involving threads: " + String.join(", ", dl.involvedThreads()),
+                                + " involving threads: " + String.join(", ", redactedInvolvedNames),
                         details,
                         evIds
                 ));
-                reportedDeadlockThreadKeys.add(sortedKey(dl.involvedThreads()));
+                if (!involvedInstanceKeys.isEmpty()) {
+                    reportedDeadlockKeys.add(sortedKey(involvedInstanceKeys));
+                }
             }
 
-            // 2. Verified wait-for lock cycle detection (independent of JVM footer)
+            // 2. Verified wait-for lock cycle detection keyed by unique per-dump thread instance key (DOT-004)
             Map<String, ParsedThread> lockHolders = new HashMap<>();
             for (ParsedThread t : dump.threads()) {
                 for (String lockId : t.lockedIds()) {
@@ -97,11 +116,12 @@ public final class LockAnalyzer {
             Map<String, ParsedThread> waitNext = new HashMap<>();
             Map<String, String> waitLockId = new HashMap<>();
             for (ParsedThread t : dump.threads()) {
+                String tKey = threadInstanceKey(t);
                 for (String wLock : t.waitingToLockIds()) {
                     ParsedThread holder = lockHolders.get(wLock);
-                    if (holder != null && !holder.name().equals(t.name())) {
-                        waitNext.put(t.name(), holder);
-                        waitLockId.put(t.name(), wLock);
+                    if (holder != null && !threadInstanceKey(holder).equals(tKey)) {
+                        waitNext.put(tKey, holder);
+                        waitLockId.put(tKey, wLock);
                         break;
                     }
                 }
@@ -109,51 +129,65 @@ public final class LockAnalyzer {
 
             Set<String> visitedGlobal = new HashSet<>();
             for (ParsedThread start : dump.threads()) {
-                if (!waitNext.containsKey(start.name()) || visitedGlobal.contains(start.name())) {
+                String startKey = threadInstanceKey(start);
+                if (!waitNext.containsKey(startKey) || visitedGlobal.contains(startKey)) {
                     continue;
                 }
                 List<String> path = new ArrayList<>();
                 Map<String, Integer> pathIndex = new HashMap<>();
                 ParsedThread curr = start;
-                while (curr != null && waitNext.containsKey(curr.name())) {
-                    if (pathIndex.containsKey(curr.name())) {
-                        int cycleStart = pathIndex.get(curr.name());
-                        List<String> cycleNames = new ArrayList<>(path.subList(cycleStart, path.size()));
-                        String key = sortedKey(cycleNames);
-                        if (!reportedDeadlockThreadKeys.contains(key)) {
-                            reportedDeadlockThreadKeys.add(key);
-                            Map<String, ParsedThread> byName = indexByName(dump.threads());
+                while (curr != null) {
+                    String currKey = threadInstanceKey(curr);
+                    if (!waitNext.containsKey(currKey)) {
+                        break;
+                    }
+                    if (pathIndex.containsKey(currKey)) {
+                        int cycleStart = pathIndex.get(currKey);
+                        List<String> cycleKeys = new ArrayList<>(path.subList(cycleStart, path.size()));
+                        String dedupKey = sortedKey(cycleKeys);
+                        if (!reportedDeadlockKeys.contains(dedupKey)) {
+                            reportedDeadlockKeys.add(dedupKey);
                             List<String> evIds = new ArrayList<>();
+                            List<String> cycleDisplayNames = new ArrayList<>();
+                            List<Map<String, Object>> cycleInstances = new ArrayList<>();
                             List<String> locks = new ArrayList<>();
-                            for (String cname : cycleNames) {
-                                ParsedThread pt = byName.get(cname);
+                            for (String cKey : cycleKeys) {
+                                ParsedThread pt = byInstanceKey.get(cKey);
                                 if (pt != null) {
                                     evIds.add(registerThreadEvidence(dump, pt, redact, evidence));
+                                    String safeName = Redactor.redact(pt.name(), redact);
+                                    cycleDisplayNames.add(safeName);
+                                    Map<String, Object> inst = new LinkedHashMap<>();
+                                    inst.put("thread_name", safeName);
+                                    inst.put("tid", pt.tid());
+                                    inst.put("nid", pt.nid());
+                                    cycleInstances.add(inst);
                                 }
-                                if (waitLockId.containsKey(cname)) {
-                                    locks.add(waitLockId.get(cname));
+                                if (waitLockId.containsKey(cKey)) {
+                                    locks.add(waitLockId.get(cKey));
                                 }
                             }
                             Map<String, Object> details = new LinkedHashMap<>();
                             details.put("source_file_id", dump.sourceFileId());
-                            details.put("cycle_threads", cycleNames);
+                            details.put("cycle_threads", cycleDisplayNames);
+                            details.put("cycle_thread_instances", cycleInstances);
                             details.put("cycle_lock_ids", locks);
                             facts.add(new ConfirmedFact(
                                     "VERIFIED_LOCK_CYCLE",
                                     "Verified closed wait-for lock cycle in " + dump.sourceFileId()
-                                            + ": " + String.join(" -> ", cycleNames),
+                                            + ": " + String.join(" -> ", cycleDisplayNames),
                                     details,
                                     evIds
                             ));
                         }
                         break;
                     }
-                    if (visitedGlobal.contains(curr.name())) {
+                    if (visitedGlobal.contains(currKey)) {
                         break;
                     }
-                    pathIndex.put(curr.name(), path.size());
-                    path.add(curr.name());
-                    curr = waitNext.get(curr.name());
+                    pathIndex.put(currKey, path.size());
+                    path.add(currKey);
+                    curr = waitNext.get(currKey);
                 }
                 visitedGlobal.addAll(path);
             }
@@ -189,7 +223,7 @@ public final class LockAnalyzer {
                 }
                 contention.add(new LockContentionItem(
                         lockId,
-                        holder != null ? holder.name() : null,
+                        holder != null ? Redactor.redact(holder.name(), redact) : null,
                         waiters.size(),
                         new ArrayList<>(evIds)
                 ));
@@ -197,6 +231,16 @@ public final class LockAnalyzer {
         }
 
         return new LockAnalysisResult(facts, contention, evidence);
+    }
+
+    public static String threadInstanceKey(ParsedThread thread) {
+        if (thread.tid() != null && !thread.tid().isBlank()) {
+            return "tid:" + thread.tid();
+        }
+        if (thread.nid() != null && !thread.nid().isBlank()) {
+            return "nid:" + thread.nid() + "#idx:" + thread.index();
+        }
+        return "idx:" + thread.index();
     }
 
     public static String registerThreadEvidence(
@@ -218,16 +262,8 @@ public final class LockAnalyzer {
         return evId;
     }
 
-    private static Map<String, ParsedThread> indexByName(List<ParsedThread> threads) {
-        Map<String, ParsedThread> map = new HashMap<>();
-        for (ParsedThread t : threads) {
-            map.putIfAbsent(t.name(), t);
-        }
-        return map;
-    }
-
-    private static String sortedKey(List<String> names) {
-        List<String> copy = new ArrayList<>(names);
+    private static String sortedKey(List<String> keys) {
+        List<String> copy = new ArrayList<>(keys);
         copy.sort(String::compareTo);
         return String.join("|", copy);
     }

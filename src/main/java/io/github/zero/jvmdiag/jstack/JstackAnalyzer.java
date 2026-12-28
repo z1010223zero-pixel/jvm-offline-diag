@@ -3,6 +3,7 @@ package io.github.zero.jvmdiag.jstack;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.zero.jvmdiag.model.JstackReport;
 import io.github.zero.jvmdiag.model.JstackReport.Comparability;
+import io.github.zero.jvmdiag.model.JstackReport.ComparabilityCheck;
 import io.github.zero.jvmdiag.model.JstackReport.EvidenceItem;
 import io.github.zero.jvmdiag.model.JstackReport.InputFileMeta;
 import io.github.zero.jvmdiag.model.JstackReport.Refusal;
@@ -20,8 +21,10 @@ import java.util.Map;
 
 /**
  * End-to-end orchestrator for Phase 1 jstack analysis:
- * parse -> comparability gate -> single-dump lock analysis -> pool/cross-dump analysis
- * -> item-level budget pruning -> post-prune semantic validation.
+ * parse (with machine-readable INPUT_LIMIT_EXCEEDED refusal per DOT-006)
+ * -> comparability gate -> single-dump lock analysis -> pool/cross-dump analysis
+ * -> full default redaction (DOT-005) -> item-level budget pruning (DOT-003)
+ * -> post-prune semantic validation (DOT-001).
  */
 public final class JstackAnalyzer {
 
@@ -68,20 +71,70 @@ public final class JstackAnalyzer {
 
         for (int i = 0; i < files.size(); i++) {
             String srcId = "d" + (i + 1);
-            ParsedDump parsed = parser.parse(files.get(i), srcId, options.maxFileBytes(), options.maxLines());
-            dumps.add(parsed);
-            inputMetas.add(new InputFileMeta(
-                    parsed.sourceFileId(),
-                    parsed.fileHashSha256(),
-                    parsed.dumpTimestampRaw(),
-                    Redactor.redact(parsed.jvmHeader(), options.redact()),
-                    parsed.lineCount(),
-                    parsed.byteSize()
-            ));
-            warnings.addAll(parsed.parseWarnings());
+            try {
+                ParsedDump parsed = parser.parse(files.get(i), srcId, options.maxFileBytes(), options.maxLines());
+                dumps.add(parsed);
+                inputMetas.add(new InputFileMeta(
+                        parsed.sourceFileId(),
+                        parsed.fileHashSha256(),
+                        parsed.dumpTimestampRaw(),
+                        Redactor.redact(parsed.jvmHeader(), options.redact()),
+                        parsed.lineCount(),
+                        parsed.byteSize()
+                ));
+                warnings.addAll(Redactor.redactList(parsed.parseWarnings(), options.redact()));
+            } catch (JstackParser.InputLimitExceededException limitEx) {
+                // DOT-006: emit machine-readable INPUT_LIMIT_EXCEEDED refusal JSON with zero fabricated evidence
+                inputMetas.add(new InputFileMeta(
+                        limitEx.sourceFileId(),
+                        limitEx.fileHashSha256(),
+                        null,
+                        null,
+                        limitEx.lineCount(),
+                        limitEx.byteSize()
+                ));
+                String safeReason = Redactor.redact(limitEx.getMessage(), options.redact());
+                boolean multiFile = files.size() > 1;
+                Comparability comp = multiFile
+                        ? new Comparability("INCOMPARABLE", List.of(), "Input limit exceeded before multi-dump comparison could run")
+                        : new Comparability("SINGLE_DUMP", List.of(), null);
+                List<Refusal> refusals = new ArrayList<>();
+                refusals.add(new Refusal(
+                        "INPUT_LIMIT_EXCEEDED",
+                        safeReason,
+                        List.of("smaller_dump_or_raise_max_file_bytes_and_max_lines"),
+                        List.of()
+                ));
+                if (multiFile) {
+                    refusals.add(new Refusal(
+                            "INCOMPARABLE_DUMPS",
+                            "Cross-dump comparison aborted because an input exceeded resource limits.",
+                            List.of("all_inputs_within_resource_limits"),
+                            List.of()
+                    ));
+                }
+                JstackReport limitReport = new JstackReport(
+                        JstackReport.SCHEMA_VERSION,
+                        JstackReport.TOOL_VERSION,
+                        JstackReport.SOURCE_TYPE,
+                        options.redact(),
+                        false,
+                        null,
+                        inputMetas,
+                        comp,
+                        List.of(),
+                        List.of(),
+                        refusals,
+                        new Summary(Map.of(), Map.of(), List.of(), List.of()),
+                        Map.of(),
+                        warnings
+                );
+                return finalizeAndValidate(limitReport, options.maxBytes());
+            }
         }
 
-        Comparability comparability = comparabilityChecker.check(dumps, options.maxWindowMinutes());
+        Comparability rawComp = comparabilityChecker.check(dumps, options.maxWindowMinutes());
+        Comparability comparability = redactComparability(rawComp, options.redact());
 
         // Lock analysis runs per-dump regardless of cross-dump comparability (DOT-002)
         LockAnalyzer.LockAnalysisResult lockRes = lockAnalyzer.analyze(dumps, options.redact());
@@ -100,7 +153,7 @@ public final class JstackAnalyzer {
         if ("INCOMPARABLE".equals(comparability.status())) {
             refusals.add(new Refusal(
                     "INCOMPARABLE_DUMPS",
-                    comparability.reason(),
+                    Redactor.redact(comparability.reason(), options.redact()),
                     List.of("same_jvm_process_dumps", "strictly_increasing_timestamps_within_window", "distinct_sample_files"),
                     List.of()
             ));
@@ -131,12 +184,26 @@ public final class JstackAnalyzer {
                 warnings
         );
 
-        JstackReport finalReport = budgetPruner.enforceBudget(rawReport, options.maxBytes());
+        return finalizeAndValidate(rawReport, options.maxBytes());
+    }
 
-        List<String> violations = semanticValidator.validate(finalReport, options.maxBytes());
+    private JstackReport finalizeAndValidate(JstackReport rawReport, int maxBytes) throws IOException {
+        JstackReport finalReport = budgetPruner.enforceBudget(rawReport, maxBytes);
+        List<String> violations = semanticValidator.validate(finalReport, maxBytes);
         if (!violations.isEmpty()) {
             throw new IllegalStateException("Internal semantic contract violation: " + String.join("; ", violations));
         }
         return finalReport;
+    }
+
+    private static Comparability redactComparability(Comparability comp, boolean redact) {
+        if (!redact || comp == null) {
+            return comp;
+        }
+        List<ComparabilityCheck> safeChecks = new ArrayList<>(comp.checks().size());
+        for (ComparabilityCheck c : comp.checks()) {
+            safeChecks.add(new ComparabilityCheck(c.check(), c.passed(), Redactor.redact(c.detail(), true)));
+        }
+        return new Comparability(comp.status(), safeChecks, Redactor.redact(comp.reason(), true));
     }
 }

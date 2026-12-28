@@ -18,6 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Covers DOT-002 independent sampling & JVM continuity negative cases:
  * duplicate file re-upload, reverse timestamp order, missing JVM identity,
+ * container PID/nid reuse across different ASLR tid instances,
+ * mismatched explicit capture session headers,
  * and preserving single-dump verified deadlock even when dumps are INCOMPARABLE.
  */
 class ComparabilityAndDedupTest {
@@ -70,6 +72,82 @@ class ComparabilityAndDedupTest {
         assertTrue(report.comparability().checks().stream()
                 .anyMatch(c -> "RESIDENT_THREAD_CONTINUITY".equals(c.check()) && !c.passed()));
         assertTrue(report.signals().isEmpty());
+    }
+
+    @Test
+    void containerPidReuseWithDifferentTidIsRejectedAsIncomparable(@TempDir Path tempDir) throws Exception {
+        // Two restarted container JVMs can reuse identical low OS nid values (e.g., 0x10, 0x11),
+        // but ASLR assigns different native JavaThread* tid addresses.
+        String dump1 = """
+                2026-12-28 05:30:00
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
+
+                "Reference Handler" #2 daemon prio=10 os_prio=0 tid=0x00007f1100022000 nid=0x10 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+                \tat java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+
+                "Finalizer" #3 daemon prio=8 os_prio=0 tid=0x00007f1100024000 nid=0x11 in Object.wait()
+                   java.lang.Thread.State: WAITING (on object monitor)
+                \tat java.lang.Object.wait(Native Method)
+
+                "worker-1" #12 prio=5 os_prio=0 tid=0x00007f1100099000 nid=0x20 waiting on condition
+                   java.lang.Thread.State: TIMED_WAITING (sleeping)
+                \tat java.lang.Thread.sleep(Native Method)
+                """;
+        String dump2 = """
+                2026-12-28 05:30:05
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
+
+                "Reference Handler" #2 daemon prio=10 os_prio=0 tid=0x00007f99aa022000 nid=0x10 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+                \tat java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+
+                "Finalizer" #3 daemon prio=8 os_prio=0 tid=0x00007f99aa024000 nid=0x11 in Object.wait()
+                   java.lang.Thread.State: WAITING (on object monitor)
+                \tat java.lang.Object.wait(Native Method)
+
+                "worker-1" #12 prio=5 os_prio=0 tid=0x00007f99aa099000 nid=0x20 waiting on condition
+                   java.lang.Thread.State: TIMED_WAITING (sleeping)
+                \tat java.lang.Thread.sleep(Native Method)
+                """;
+        Path f1 = tempDir.resolve("container_a.txt");
+        Path f2 = tempDir.resolve("container_b.txt");
+        Files.writeString(f1, dump1, StandardCharsets.UTF_8);
+        Files.writeString(f2, dump2, StandardCharsets.UTF_8);
+
+        JstackReport report = analyzer.analyze(List.of(f1, f2), JstackAnalyzer.Options.defaults());
+        assertEquals("INCOMPARABLE", report.comparability().status());
+        assertTrue(report.comparability().checks().stream()
+                .anyMatch(c -> "RESIDENT_THREAD_CONTINUITY".equals(c.check()) && !c.passed()));
+        assertTrue(report.refusals().stream().anyMatch(r -> "INCOMPARABLE_DUMPS".equals(r.code())));
+        assertTrue(report.signals().stream().noneMatch(s -> "UNCHANGED_STACK_ACROSS_SAMPLES".equals(s.code())));
+    }
+
+    @Test
+    void mismatchedCaptureSessionHeaderIsRejectedAsIncomparable(@TempDir Path tempDir) throws Exception {
+        String base = """
+                2026-12-28 05:30:00
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
+
+                "Reference Handler" #2 daemon prio=10 os_prio=0 tid=0x00007f1100022000 nid=0x10 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+                \tat java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+
+                "Finalizer" #3 daemon prio=8 os_prio=0 tid=0x00007f1100024000 nid=0x11 in Object.wait()
+                   java.lang.Thread.State: WAITING (on object monitor)
+                \tat java.lang.Object.wait(Native Method)
+                """;
+        Path f1 = tempDir.resolve("sess_a.txt");
+        Path f2 = tempDir.resolve("sess_b.txt");
+        Files.writeString(f1, "# jvm_instance_id=pod-a:pid-1\n" + base, StandardCharsets.UTF_8);
+        Files.writeString(f2, "# jvm_instance_id=pod-b:pid-1\n" + base.replace("05:30:00", "05:30:05"),
+                StandardCharsets.UTF_8);
+
+        JstackReport report = analyzer.analyze(List.of(f1, f2), JstackAnalyzer.Options.defaults());
+        assertEquals("INCOMPARABLE", report.comparability().status());
+        assertTrue(report.comparability().checks().stream()
+                .anyMatch(c -> "CAPTURE_SESSION_IDENTITY".equals(c.check()) && !c.passed()));
+        assertTrue(report.refusals().stream().anyMatch(r -> "INCOMPARABLE_DUMPS".equals(r.code())));
     }
 
     @Test

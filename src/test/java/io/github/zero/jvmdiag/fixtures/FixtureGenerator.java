@@ -5,7 +5,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -50,9 +54,6 @@ public class FixtureGenerator {
         Files.writeString(targetFile, output, StandardCharsets.UTF_8);
     }
 
-    /**
-     * BT-01: Real platform-thread deadlock with two monitors.
-     */
     private static void runBt01Deadlock(Path outDir) throws Exception {
         Object lockA = new Object();
         Object lockB = new Object();
@@ -83,50 +84,58 @@ public class FixtureGenerator {
         t1.start();
         t2.start();
         bothAcquiredFirst.await(5, TimeUnit.SECONDS);
-        Thread.sleep(300); // allow both threads to enter BLOCKED state on the second monitor
+        Thread.sleep(300);
 
         captureJstack(outDir.resolve("dump1.txt"));
         System.exit(0);
     }
 
     /**
-     * BT-02: Healthy worker pool where the SAME worker threads execute real tasks between
-     * every capture and return to idle ThreadPoolExecutor.getTask() / LinkedBlockingQueue.take().
-     * Writes ground_truth.json recording independent completed task counts at each capture.
+     * BT-02 (DOT-002): Healthy 4-worker pool where EVERY individual worker (contract-parse-1..4)
+     * executes real tasks between every capture (enforced via CyclicBarrier(4)) and returns to
+     * idle ThreadPoolExecutor.getTask() / LinkedBlockingQueue.take().
+     * Writes ground_truth.json recording BOTH pool-total and per-worker completed counts at each capture.
      */
     private static void runBt02HealthyWorkerPool(Path outDir) throws Exception {
+        final int workers = 4;
         AtomicInteger threadSeq = new AtomicInteger(1);
-        ExecutorService pool = Executors.newFixedThreadPool(4, r -> {
+        ExecutorService pool = Executors.newFixedThreadPool(workers, r -> {
             Thread t = new Thread(r, "contract-parse-" + threadSeq.getAndIncrement());
             t.setDaemon(true);
             return t;
         });
 
-        AtomicInteger completedTasks = new AtomicInteger(0);
-        // Warm up all 4 pool workers so they exist and sit idle in getTask()
-        runBatch(pool, 8, completedTasks);
+        AtomicInteger totalCompleted = new AtomicInteger(0);
+        ConcurrentHashMap<String, AtomicInteger> perWorker = new ConcurrentHashMap<>();
+
+        runBalancedWaves(pool, workers, 2, totalCompleted, perWorker);
         Thread.sleep(200);
-        int count1 = completedTasks.get();
+        int count1 = totalCompleted.get();
+        Map<String, Integer> snap1 = snapshotCounts(perWorker);
         captureJstack(outDir.resolve("dump1.txt"));
 
-        // Wait >1s so jstack timestamp strictly advances, while running real tasks
         Thread.sleep(1100);
-        runBatch(pool, 12, completedTasks);
+        runBalancedWaves(pool, workers, 3, totalCompleted, perWorker);
         Thread.sleep(200);
-        int count2 = completedTasks.get();
+        int count2 = totalCompleted.get();
+        Map<String, Integer> snap2 = snapshotCounts(perWorker);
         captureJstack(outDir.resolve("dump2.txt"));
 
         Thread.sleep(1100);
-        runBatch(pool, 16, completedTasks);
+        runBalancedWaves(pool, workers, 4, totalCompleted, perWorker);
         Thread.sleep(200);
-        int count3 = completedTasks.get();
+        int count3 = totalCompleted.get();
+        Map<String, Integer> snap3 = snapshotCounts(perWorker);
         captureJstack(outDir.resolve("dump3.txt"));
 
         String groundTruth = "{\n"
-                + "  \"scenario\": \"healthy_idle_pool_with_progress_between_captures\",\n"
+                + "  \"scenario\": \"healthy_idle_pool_with_per_worker_progress_between_captures\",\n"
                 + "  \"completed_tasks_at_dump1\": " + count1 + ",\n"
                 + "  \"completed_tasks_at_dump2\": " + count2 + ",\n"
                 + "  \"completed_tasks_at_dump3\": " + count3 + ",\n"
+                + "  \"per_worker_completed_at_dump1\": " + toJsonObj(snap1) + ",\n"
+                + "  \"per_worker_completed_at_dump2\": " + toJsonObj(snap2) + ",\n"
+                + "  \"per_worker_completed_at_dump3\": " + toJsonObj(snap3) + ",\n"
                 + "  \"captured_utc\": \"" + Instant.now() + "\"\n"
                 + "}\n";
         Files.writeString(outDir.resolve("ground_truth.json"), groundTruth, StandardCharsets.UTF_8);
@@ -134,32 +143,59 @@ public class FixtureGenerator {
         System.exit(0);
     }
 
-    private static void runBatch(ExecutorService pool, int tasks, AtomicInteger completed) throws InterruptedException {
-        CountDownLatch latch = new CountDownLatch(tasks);
-        for (int i = 0; i < tasks; i++) {
-            pool.submit(() -> {
-                try {
-                    // Simulate light real CPU work
-                    long sum = 0;
-                    for (int k = 0; k < 50_000; k++) {
-                        sum += k;
+    private static void runBalancedWaves(
+            ExecutorService pool,
+            int workers,
+            int waves,
+            AtomicInteger totalCompleted,
+            ConcurrentHashMap<String, AtomicInteger> perWorker
+    ) throws Exception {
+        for (int w = 0; w < waves; w++) {
+            CyclicBarrier barrier = new CyclicBarrier(workers);
+            CountDownLatch latch = new CountDownLatch(workers);
+            for (int i = 0; i < workers; i++) {
+                pool.submit(() -> {
+                    try {
+                        barrier.await(5, TimeUnit.SECONDS);
+                        long sum = 0;
+                        for (int k = 0; k < 50_000; k++) {
+                            sum += k;
+                        }
+                        if (sum > 0) {
+                            totalCompleted.incrementAndGet();
+                            perWorker.computeIfAbsent(Thread.currentThread().getName(), k -> new AtomicInteger(0))
+                                    .incrementAndGet();
+                        }
+                    } catch (Exception e) {
+                        throw new RuntimeException(e);
+                    } finally {
+                        latch.countDown();
                     }
-                    if (sum > 0) {
-                        completed.incrementAndGet();
-                    }
-                } finally {
-                    latch.countDown();
-                }
-            });
+                });
+            }
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Wave timed out");
+            }
         }
-        latch.await(10, TimeUnit.SECONDS);
     }
 
-    /**
-     * BT-03: Three dumps showing identical non-idle stack (Thread.sleep inside a business method),
-     * with NO lock contention chain and NO external task-progress telemetry -> must yield
-     * UNCHANGED_STACK_ACROSS_SAMPLES + INSUFFICIENT_EVIDENCE refusal.
-     */
+    private static Map<String, Integer> snapshotCounts(ConcurrentHashMap<String, AtomicInteger> map) {
+        Map<String, Integer> sorted = new TreeMap<>();
+        map.forEach((k, v) -> sorted.put(k, v.get()));
+        return sorted;
+    }
+
+    private static String toJsonObj(Map<String, Integer> map) {
+        StringBuilder sb = new StringBuilder("{");
+        int idx = 0;
+        for (Map.Entry<String, Integer> e : map.entrySet()) {
+            if (idx++ > 0) sb.append(", ");
+            sb.append("\"").append(e.getKey()).append("\": ").append(e.getValue());
+        }
+        sb.append("}");
+        return sb.toString();
+    }
+
     private static void runBt03UnchangedNoProgress(Path outDir) throws Exception {
         CountDownLatch started = new CountDownLatch(2);
         for (int i = 1; i <= 2; i++) {
@@ -188,9 +224,6 @@ public class FixtureGenerator {
         }
     }
 
-    /**
-     * BT-04: Independent JVM instance dump (run twice in separate JVM processes).
-     */
     private static void runBt04JvmInstance(Path outDir, String fileName, String threadName) throws Exception {
         CountDownLatch started = new CountDownLatch(1);
         ReentrantLock unused = new ReentrantLock();

@@ -8,13 +8,15 @@ import io.github.zero.jvmdiag.jstack.JstackParser;
 import io.github.zero.jvmdiag.model.JstackReport;
 
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * CLI entrypoint for jvm-offline-diag (Phase 1: jstack).
- * Writes structured JSON strictly to stdout and errors to stderr.
+ * Writes exact UTF-8 JSON bytes strictly to stdout (no extra platform line separator, DOT-003)
+ * and errors to stderr.
  */
 public final class Main {
 
@@ -95,7 +97,9 @@ public final class Main {
                     files,
                     new JstackAnalyzer.Options(redact, maxBytes, maxWindowMinutes, maxFileBytes, maxLines)
             );
-            out.println(mapper.writeValueAsString(report));
+            byte[] utf8 = mapper.writeValueAsString(report).getBytes(StandardCharsets.UTF_8);
+            out.write(utf8);
+            out.flush();
             return 0;
         } catch (Exception e) {
             err.println("Error: " + e.getMessage());

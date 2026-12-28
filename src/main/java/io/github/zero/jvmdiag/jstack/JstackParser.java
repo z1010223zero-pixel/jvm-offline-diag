@@ -31,6 +31,7 @@ public final class JstackParser {
 
     private static final DateTimeFormatter TS_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final Pattern TIMESTAMP_LINE = Pattern.compile("^(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})$");
+    private static final Pattern SESSION_HEADER = Pattern.compile("^#\\s*(?:jvm_instance_id|capture_session)\\s*=\\s*(\\S+)\\s*$");
     private static final Pattern THREAD_HEADER = Pattern.compile("^\"([^\"]+)\"\\s+(.*)$");
     private static final Pattern TID_PATTERN = Pattern.compile("\\btid=(0x[0-9a-fA-F]+)\\b");
     private static final Pattern NID_PATTERN = Pattern.compile("\\bnid=(0x[0-9a-fA-F]+|\\d+)\\b");
@@ -42,22 +43,47 @@ public final class JstackParser {
     private static final Pattern DEADLOCK_THREAD_LINE = Pattern.compile("^\"([^\"]+)\":\\s*$");
 
     public static class InputLimitExceededException extends IOException {
-        public InputLimitExceededException(String message) {
+        private final String sourceFileId;
+        private final long byteSize;
+        private final int lineCount;
+        private final String fileHashSha256;
+
+        public InputLimitExceededException(
+                String sourceFileId,
+                long byteSize,
+                int lineCount,
+                String fileHashSha256,
+                String message
+        ) {
             super(message);
+            this.sourceFileId = sourceFileId;
+            this.byteSize = byteSize;
+            this.lineCount = lineCount;
+            this.fileHashSha256 = fileHashSha256;
         }
+
+        public String sourceFileId() { return sourceFileId; }
+        public long byteSize() { return byteSize; }
+        public int lineCount() { return lineCount; }
+        public String fileHashSha256() { return fileHashSha256; }
     }
 
     public ParsedDump parse(Path path, String sourceFileId, long maxFileBytes, int maxLines) throws IOException {
         long byteSize = Files.size(path);
         if (byteSize > maxFileBytes) {
             throw new InputLimitExceededException(
-                    "File " + sourceFileId + " size " + byteSize + " exceeds limit " + maxFileBytes + " bytes");
+                    sourceFileId,
+                    byteSize,
+                    0,
+                    null,
+                    "File " + sourceFileId + " size " + byteSize + " bytes exceeds limit " + maxFileBytes + " bytes");
         }
         String sha256 = sha256Hex(path);
 
         String dumpTimestampRaw = null;
         LocalDateTime dumpTimestamp = null;
         String jvmHeader = null;
+        String captureSessionId = null;
         List<ParsedThread> threads = new ArrayList<>();
         List<DeadlockSection> deadlockSections = new ArrayList<>();
         List<String> warnings = new ArrayList<>();
@@ -65,7 +91,6 @@ public final class JstackParser {
         int lineNo = 0;
         int threadIdx = 0;
 
-        // Active thread builder state
         boolean inThread = false;
         String curName = null;
         String curTid = null;
@@ -79,7 +104,6 @@ public final class JstackParser {
         List<String> curWaiting = null;
         List<String> curParking = null;
 
-        // Active deadlock section state
         boolean inDeadlock = false;
         int dlStartLine = 0;
         int dlEndLine = 0;
@@ -92,11 +116,21 @@ public final class JstackParser {
                 lineNo++;
                 if (lineNo > maxLines) {
                     throw new InputLimitExceededException(
+                            sourceFileId,
+                            byteSize,
+                            lineNo - 1,
+                            sha256,
                             "File " + sourceFileId + " line count exceeds limit " + maxLines);
                 }
 
-                // Header timestamp & JVM banner (near top of file)
-                if (dumpTimestampRaw == null && lineNo <= 5) {
+                if (captureSessionId == null && lineNo <= 5) {
+                    Matcher sm = SESSION_HEADER.matcher(line.trim());
+                    if (sm.matches()) {
+                        captureSessionId = sm.group(1);
+                        continue;
+                    }
+                }
+                if (dumpTimestampRaw == null && lineNo <= 6) {
                     Matcher tsM = TIMESTAMP_LINE.matcher(line.trim());
                     if (tsM.matches()) {
                         dumpTimestampRaw = tsM.group(1);
@@ -113,7 +147,6 @@ public final class JstackParser {
                     continue;
                 }
 
-                // Deadlock section detection
                 if (line.startsWith("Found one Java-level deadlock:")
                         || (line.startsWith("Found ") && line.contains("Java-level deadlock"))) {
                     if (inThread) {
@@ -148,7 +181,6 @@ public final class JstackParser {
                     continue;
                 }
 
-                // Thread header
                 Matcher th = THREAD_HEADER.matcher(line);
                 if (th.matches() && (line.contains("tid=") || line.contains("nid=") || line.contains("prio="))) {
                     if (inThread) {
@@ -175,7 +207,6 @@ public final class JstackParser {
 
                 if (inThread) {
                     if (line.isBlank()) {
-                        // A blank line after Locked ownable synchronizers or after a single-line VM thread ends the block
                         if (curRawLines.size() == 1 || curRawLines.get(curRawLines.size() - 1).contains("Locked ownable synchronizers")
                                 || curRawLines.get(curRawLines.size() - 1).trim().startsWith("- None")) {
                             threads.add(new ParsedThread(
@@ -246,6 +277,7 @@ public final class JstackParser {
                 dumpTimestampRaw,
                 dumpTimestamp,
                 jvmHeader,
+                captureSessionId,
                 lineNo,
                 byteSize,
                 threads,

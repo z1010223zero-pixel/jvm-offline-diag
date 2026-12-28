@@ -12,6 +12,7 @@ public record ParsedDump(
         String dumpTimestampRaw,
         LocalDateTime dumpTimestamp,
         String jvmHeader,
+        String captureSessionId,
         int lineCount,
         long byteSize,
         List<ParsedThread> threads,

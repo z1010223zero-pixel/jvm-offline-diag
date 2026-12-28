@@ -11,11 +11,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Covers DOT-003 budget pruning, UTF-8 byte ceiling enforcement, and input file size guardrails.
+ * Covers DOT-003 budget pruning, UTF-8 byte ceiling enforcement,
+ * and DOT-006 input file size/line guardrails.
  */
 class BudgetPrunerTest {
 
@@ -40,10 +42,22 @@ class BudgetPrunerTest {
     }
 
     @Test
-    void oversizedInputFileIsRejected() {
+    void oversizedInputFileReturnsMachineReadableInputLimitExceededRefusal() throws Exception {
         Path deadlockDump = Path.of("fixtures/jstack/bt01_deadlock/dump1.txt");
-        JstackAnalyzer.Options tinyFileLimit = new JstackAnalyzer.Options(true, 12_288, 30, 128L, 500_000);
+        JstackParser parser = new JstackParser();
         assertThrows(JstackParser.InputLimitExceededException.class,
-                () -> analyzer.analyze(List.of(deadlockDump), tinyFileLimit));
+                () -> parser.parse(deadlockDump, "dump1.txt", 128L, 500_000));
+
+        JstackAnalyzer.Options tinyFileLimit = new JstackAnalyzer.Options(true, 12_288, 30, 128L, 500_000);
+        JstackReport report = analyzer.analyze(List.of(deadlockDump), tinyFileLimit);
+
+        byte[] utf8 = mapper.writeValueAsString(report).getBytes(StandardCharsets.UTF_8);
+        assertTrue(utf8.length <= 12_288);
+        assertEquals("SINGLE_DUMP", report.comparability().status());
+        assertTrue(report.refusals().stream().anyMatch(r -> "INPUT_LIMIT_EXCEEDED".equals(r.code())));
+        assertTrue(report.confirmedFacts().isEmpty());
+        assertTrue(report.signals().isEmpty());
+        assertTrue(report.evidence().isEmpty());
+        assertTrue(validator.validate(report, 12_288).isEmpty());
     }
 }

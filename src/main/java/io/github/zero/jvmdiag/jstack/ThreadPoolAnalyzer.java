@@ -6,6 +6,7 @@ import io.github.zero.jvmdiag.model.JstackReport.Signal;
 import io.github.zero.jvmdiag.model.JstackReport.ThreadPoolSummary;
 import io.github.zero.jvmdiag.model.ParsedDump;
 import io.github.zero.jvmdiag.model.ParsedDump.ParsedThread;
+import io.github.zero.jvmdiag.redact.Redactor;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -17,9 +18,8 @@ import java.util.regex.Pattern;
 
 /**
  * Thread pool grouping, idle-worker classification, and cross-dump unchanged-stack detection.
- * Enforces DOT-002: never emits cross-dump signals when comparability is not COMPARABLE,
- * classifies known idle worker patterns, and emits INSUFFICIENT_EVIDENCE when identical non-idle
- * stacks lack corroborating lock-chain or progress evidence.
+ * Enforces DOT-002 (cross-dump match on name+tid+nid, no cross-dump signals unless COMPARABLE)
+ * and DOT-005 (redacts all exported pool names, frames, and summaries).
  */
 public final class ThreadPoolAnalyzer {
 
@@ -88,9 +88,9 @@ public final class ThreadPoolAnalyzer {
                 if (isJvmInternalThread(t.name())) {
                     continue;
                 }
-                String pattern = normalizePoolName(t.name());
+                String pattern = Redactor.redact(normalizePoolName(t.name()), redact);
                 int[] c = poolCounts.computeIfAbsent(pattern, k -> new int[6]);
-                c[0]++; // total
+                c[0]++;
                 switch (st) {
                     case "RUNNABLE" -> c[1]++;
                     case "BLOCKED" -> c[2]++;
@@ -116,9 +116,7 @@ public final class ThreadPoolAnalyzer {
         List<Signal> signals = new ArrayList<>();
         List<Refusal> refusals = new ArrayList<>();
 
-        // Cross-dump unchanged-stack analysis ONLY when COMPARABLE and >= 2 dumps
         if ("COMPARABLE".equals(comparabilityStatus) && dumps.size() >= 2) {
-            // Group matching threads across ALL dumps by (name + nid + top-5 stack signature)
             ParsedDump first = dumps.get(0);
             Map<String, List<ParsedThread>> unchangedBySignature = new LinkedHashMap<>();
             Map<String, List<String>> evidenceIdsBySignature = new LinkedHashMap<>();
@@ -134,7 +132,7 @@ public final class ThreadPoolAnalyzer {
                 boolean allMatch = true;
 
                 for (int d = 1; d < dumps.size(); d++) {
-                    ParsedThread found = findSameThread(dumps.get(d), t0.name(), t0.nid());
+                    ParsedThread found = findSameThread(dumps.get(d), t0.name(), t0.tid(), t0.nid());
                     if (found == null || !topSig0.equals(topFramesSignature(found.stackFrames(), 5))) {
                         allMatch = false;
                         break;
@@ -144,12 +142,12 @@ public final class ThreadPoolAnalyzer {
 
                 if (allMatch) {
                     boolean idle = isLikelyIdleWorker(t0);
-                    String groupKey = (idle ? "IDLE|" : "NON_IDLE|") + normalizePoolName(t0.name()) + "|" + topSig0;
+                    String safePattern = Redactor.redact(normalizePoolName(t0.name()), redact);
+                    String groupKey = (idle ? "IDLE|" : "NON_IDLE|") + safePattern + "|" + topSig0;
                     unchangedBySignature.computeIfAbsent(groupKey, k -> new ArrayList<>()).add(t0);
                     idleBySignature.put(groupKey, idle);
 
                     List<String> evs = evidenceIdsBySignature.computeIfAbsent(groupKey, k -> new ArrayList<>());
-                    // Register first and last dump evidence for the representative thread (keep bounded)
                     if (evs.size() < 4) {
                         evs.add(LockAnalyzer.registerThreadEvidence(first, matchedAcrossDumps.get(0), redact, evidenceRegistry));
                         ParsedDump last = dumps.get(dumps.size() - 1);
@@ -168,19 +166,25 @@ public final class ThreadPoolAnalyzer {
                 List<String> evIds = evidenceIdsBySignature.get(groupKey);
 
                 ParsedThread sample = groupThreads.get(0);
+                String safePoolPattern = Redactor.redact(normalizePoolName(sample.name()), redact);
+                List<String> safeFrames = Redactor.redactList(
+                        sample.stackFrames().subList(0, Math.min(5, sample.stackFrames().size())),
+                        redact
+                );
+
                 Map<String, Object> details = new LinkedHashMap<>();
-                details.put("pool_pattern", normalizePoolName(sample.name()));
+                details.put("pool_pattern", safePoolPattern);
                 details.put("thread_count", groupThreads.size());
                 details.put("sample_count", dumps.size());
                 details.put("thread_state", sample.state());
-                details.put("top_frames", sample.stackFrames().subList(0, Math.min(5, sample.stackFrames().size())));
+                details.put("top_frames", safeFrames);
 
                 String summaryText = idle
                         ? "Observed " + groupThreads.size() + " likely idle pool worker(s) ("
-                        + normalizePoolName(sample.name()) + ") at normal queue-wait frames across "
+                        + safePoolPattern + ") at normal queue-wait frames across "
                         + dumps.size() + " samples; not a hang."
                         : "Observed " + groupThreads.size() + " non-idle thread(s) ("
-                        + normalizePoolName(sample.name()) + ") with unchanged top stack frames across "
+                        + safePoolPattern + ") with unchanged top stack frames across "
                         + dumps.size() + " samples; stack equality alone does not prove a hang.";
 
                 signals.add(new Signal(
@@ -197,7 +201,6 @@ public final class ThreadPoolAnalyzer {
                 }
             }
 
-            // DOT-002 / BT-03: non-idle unchanged stacks without deadlock or lock contention -> INSUFFICIENT_EVIDENCE
             if (nonIdleGroupCount > 0 && !hasConfirmedDeadlock && !hasLockContention) {
                 refusals.add(new Refusal(
                         "INSUFFICIENT_EVIDENCE",
@@ -246,11 +249,18 @@ public final class ThreadPoolAnalyzer {
                 || name.startsWith("JFR ");
     }
 
-    private static ParsedThread findSameThread(ParsedDump dump, String name, String nid) {
+    private static ParsedThread findSameThread(ParsedDump dump, String name, String tid, String nid) {
         for (ParsedThread t : dump.threads()) {
-            if (t.name().equals(name) && (nid == null || nid.equals(t.nid()))) {
-                return t;
+            if (!t.name().equals(name)) {
+                continue;
             }
+            if (tid != null && !tid.equals(t.tid())) {
+                continue;
+            }
+            if (nid != null && !nid.equals(t.nid())) {
+                continue;
+            }
+            return t;
         }
         return null;
     }

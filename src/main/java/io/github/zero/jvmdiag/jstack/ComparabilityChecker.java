@@ -16,7 +16,9 @@ import java.util.Set;
 /**
  * Enforces DOT-002 cross-dump comparability and independent-sampling rules.
  * Refuses cross-dump comparison on duplicate files, non-strictly-increasing timestamps,
- * header mismatches, excessive windows, or missing/mismatched resident JVM thread identity.
+ * header mismatches, excessive windows, mismatched capture session identity, or
+ * missing/mismatched resident JVM thread (tid + nid) identity (guarding against
+ * container PID/TID namespace reuse across restarts or hosts).
  */
 public final class ComparabilityChecker {
 
@@ -29,8 +31,9 @@ public final class ComparabilityChecker {
             "Notification Thread",
             "Common-Cleaner",
             "Service Thread",
-            "VM Thread",
-            "GC Thread#0"
+            "Monitor Deflation Thread",
+            "C1 CompilerThread0",
+            "C2 CompilerThread0"
     );
 
     public Comparability check(List<ParsedDump> dumps, int maxWindowMinutes) {
@@ -119,20 +122,45 @@ public final class ComparabilityChecker {
             failureReasons.add(windowDetail);
         }
 
-        // 5. RESIDENT_THREAD_CONTINUITY (verifies same OS JVM process via resident system thread nid stability)
+        // 5. CAPTURE_SESSION_IDENTITY (if any dump declares # jvm_instance_id / # capture_session, all must match)
+        boolean anySessionDeclared = dumps.stream().anyMatch(d -> d.captureSessionId() != null && !d.captureSessionId().isBlank());
+        if (anySessionDeclared) {
+            String baseSession = dumps.get(0).captureSessionId();
+            boolean sessionPassed = (baseSession != null && !baseSession.isBlank());
+            String sessionDetail = sessionPassed
+                    ? "Explicit capture/JVM instance identity matches across all dumps"
+                    : "Missing capture/JVM instance identity in " + dumps.get(0).sourceFileId();
+            if (sessionPassed) {
+                for (int i = 1; i < dumps.size(); i++) {
+                    String s = dumps.get(i).captureSessionId();
+                    if (s == null || !s.equals(baseSession)) {
+                        sessionPassed = false;
+                        sessionDetail = "Capture/JVM instance identity mismatch between "
+                                + dumps.get(0).sourceFileId() + " and " + dumps.get(i).sourceFileId();
+                        break;
+                    }
+                }
+            }
+            checks.add(new ComparabilityCheck("CAPTURE_SESSION_IDENTITY", sessionPassed, sessionDetail));
+            if (!sessionPassed) {
+                failureReasons.add(sessionDetail);
+            }
+        }
+
+        // 6. RESIDENT_THREAD_CONTINUITY (requires BOTH tid [ASLR JavaThread*] AND nid stability across resident Java threads)
         boolean continuityPassed = true;
-        String continuityDetail = "Resident system thread nids match across all dumps";
-        Map<String, String> baseResident = extractResidentNids(dumps.get(0));
+        String continuityDetail = "Resident system thread (tid, nid) pairs match across all dumps";
+        Map<String, String> baseResident = extractResidentTidNidPairs(dumps.get(0));
         if (baseResident.size() < 2) {
             continuityPassed = false;
-            continuityDetail = "Insufficient resident system thread identity in " + dumps.get(0).sourceFileId()
+            continuityDetail = "Insufficient resident system thread (tid, nid) identity in " + dumps.get(0).sourceFileId()
                     + " (found " + baseResident.size() + ", need >= 2)";
         } else {
             for (int i = 1; i < dumps.size(); i++) {
-                Map<String, String> curResident = extractResidentNids(dumps.get(i));
+                Map<String, String> curResident = extractResidentTidNidPairs(dumps.get(i));
                 if (curResident.size() < 2) {
                     continuityPassed = false;
-                    continuityDetail = "Insufficient resident system thread identity in " + dumps.get(i).sourceFileId();
+                    continuityDetail = "Insufficient resident system thread (tid, nid) identity in " + dumps.get(i).sourceFileId();
                     break;
                 }
                 int shared = 0;
@@ -147,9 +175,9 @@ public final class ComparabilityChecker {
                 }
                 if (shared < 2 || matched != shared) {
                     continuityPassed = false;
-                    continuityDetail = "Resident system thread nid mismatch between "
+                    continuityDetail = "Resident system thread (tid, nid) mismatch between "
                             + dumps.get(0).sourceFileId() + " and " + dumps.get(i).sourceFileId()
-                            + " (matched " + matched + "/" + shared + "; likely different JVM processes or restart)";
+                            + " (matched " + matched + "/" + shared + "; likely different JVM process, container namespace, or restart)";
                     break;
                 }
             }
@@ -165,11 +193,13 @@ public final class ComparabilityChecker {
         return new Comparability("INCOMPARABLE", checks, String.join("; ", failureReasons));
     }
 
-    private static Map<String, String> extractResidentNids(ParsedDump dump) {
+    private static Map<String, String> extractResidentTidNidPairs(ParsedDump dump) {
         Map<String, String> map = new HashMap<>();
         for (ParsedThread t : dump.threads()) {
-            if (RESIDENT_SYSTEM_THREADS.contains(t.name()) && t.nid() != null && !t.nid().isBlank()) {
-                map.put(t.name(), t.nid());
+            if (RESIDENT_SYSTEM_THREADS.contains(t.name())
+                    && t.tid() != null && !t.tid().isBlank()
+                    && t.nid() != null && !t.nid().isBlank()) {
+                map.put(t.name(), t.tid() + "|" + t.nid());
             }
         }
         return map;

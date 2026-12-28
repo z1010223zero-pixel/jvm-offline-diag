@@ -52,8 +52,77 @@ class MainCliTest {
     }
 
     @Test
+    void exactBoundaryStdoutByteBudgetNeverExceedsMaxBytes() throws Exception {
+        // DOT-003: measure exact stdout UTF-8 bytes (no hidden line-separator overflow)
+        ByteArrayOutputStream baseOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream baseErr = new ByteArrayOutputStream();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "fixtures/jstack/bt01_deadlock/dump1.txt"},
+                new PrintStream(baseOut),
+                new PrintStream(baseErr)
+        ));
+        int exactBytes = baseOut.toByteArray().length;
+
+        // Budget == exact payload size -> must fit with stdout.length <= exactBytes and budget_exceeded=false
+        ByteArrayOutputStream eqOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream eqErr = new ByteArrayOutputStream();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "fixtures/jstack/bt01_deadlock/dump1.txt", "--max-bytes", String.valueOf(exactBytes)},
+                new PrintStream(eqOut),
+                new PrintStream(eqErr)
+        ));
+        assertTrue(eqOut.toByteArray().length <= exactBytes,
+                "stdout byte length " + eqOut.toByteArray().length + " exceeded exact max_bytes " + exactBytes);
+        assertFalse(mapper.readTree(eqOut.toByteArray()).get("budget_exceeded").asBoolean());
+
+        // Budget == exactBytes - 1 -> must prune/compact so stdout.length <= exactBytes - 1
+        ByteArrayOutputStream minusOneOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream minusOneErr = new ByteArrayOutputStream();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "fixtures/jstack/bt01_deadlock/dump1.txt", "--max-bytes", String.valueOf(exactBytes - 1)},
+                new PrintStream(minusOneOut),
+                new PrintStream(minusOneErr)
+        ));
+        assertTrue(minusOneOut.toByteArray().length <= exactBytes - 1,
+                "stdout byte length exceeded exactBytes - 1");
+        assertNotNull(mapper.readTree(minusOneOut.toByteArray()).get("schema_version"));
+    }
+
+    @Test
+    void inputLimitExceededEmitsMachineReadableRefusalJsonWithZeroFabricatedEvidence() throws Exception {
+        // DOT-006: byte limit exceeded
+        ByteArrayOutputStream byteOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream byteErr = new ByteArrayOutputStream();
+        int rcByte = Main.run(
+                new String[]{"jstack", "fixtures/jstack/bt01_deadlock/dump1.txt", "--max-file-bytes", "100"},
+                new PrintStream(byteOut),
+                new PrintStream(byteErr)
+        );
+        assertEquals(0, rcByte);
+        assertEquals("", byteErr.toString(StandardCharsets.UTF_8));
+        JsonNode byteRoot = mapper.readTree(byteOut.toByteArray());
+        assertEquals("INPUT_LIMIT_EXCEEDED", byteRoot.get("refusals").get(0).get("code").asText());
+        assertEquals(0, byteRoot.get("confirmed_facts").size());
+        assertEquals(0, byteRoot.get("signals").size());
+        assertEquals(0, byteRoot.get("evidence").size());
+
+        // DOT-006: line limit exceeded
+        ByteArrayOutputStream lineOut = new ByteArrayOutputStream();
+        ByteArrayOutputStream lineErr = new ByteArrayOutputStream();
+        int rcLine = Main.run(
+                new String[]{"jstack", "fixtures/jstack/bt01_deadlock/dump1.txt", "--max-lines", "5"},
+                new PrintStream(lineOut),
+                new PrintStream(lineErr)
+        );
+        assertEquals(0, rcLine);
+        assertEquals("", lineErr.toString(StandardCharsets.UTF_8));
+        JsonNode lineRoot = mapper.readTree(lineOut.toByteArray());
+        assertEquals("INPUT_LIMIT_EXCEEDED", lineRoot.get("refusals").get(0).get("code").asText());
+        assertEquals(0, lineRoot.get("evidence").size());
+    }
+
+    @Test
     void duplicateAndOutOfOrderDumpsEmitIncomparableRefusalViaCli() throws Exception {
-        // Duplicate dump
         ByteArrayOutputStream dupOut = new ByteArrayOutputStream();
         ByteArrayOutputStream dupErr = new ByteArrayOutputStream();
         int rcDup = Main.run(
@@ -71,7 +140,6 @@ class MainCliTest {
         assertEquals("INCOMPARABLE_DUMPS", dupRoot.get("refusals").get(0).get("code").asText());
         assertEquals(0, dupRoot.get("signals").size());
 
-        // Out-of-order dumps
         ByteArrayOutputStream orderOut = new ByteArrayOutputStream();
         ByteArrayOutputStream orderErr = new ByteArrayOutputStream();
         int rcOrder = Main.run(

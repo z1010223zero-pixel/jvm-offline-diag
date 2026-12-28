@@ -14,6 +14,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -48,13 +49,28 @@ class BlindTestSuiteTest {
     }
 
     @Test
-    void bt02_healthyIdlePoolWithProgressBetweenCapturesNotReportedAsHung() throws Exception {
+    void bt02_healthyIdlePoolWithPerWorkerProgressNotReportedAsHung() throws Exception {
         Path dir = Path.of("fixtures/jstack/bt02_idle_pool");
         JsonNode gt = mapper.readTree(Files.readString(dir.resolve("ground_truth.json")));
         int c1 = gt.get("completed_tasks_at_dump1").asInt();
         int c2 = gt.get("completed_tasks_at_dump2").asInt();
         int c3 = gt.get("completed_tasks_at_dump3").asInt();
-        assertTrue(c1 > 0 && c2 > c1 && c3 > c2, "Ground truth must prove real work progressed between captures");
+        assertTrue(c1 > 0 && c2 > c1 && c3 > c2, "Ground truth must prove pool-level work progressed between captures");
+
+        JsonNode pw1 = gt.get("per_worker_completed_at_dump1");
+        JsonNode pw2 = gt.get("per_worker_completed_at_dump2");
+        JsonNode pw3 = gt.get("per_worker_completed_at_dump3");
+        assertNotNull(pw1, "per_worker_completed_at_dump1 must be recorded");
+        assertNotNull(pw2, "per_worker_completed_at_dump2 must be recorded");
+        assertNotNull(pw3, "per_worker_completed_at_dump3 must be recorded");
+        for (int i = 1; i <= 4; i++) {
+            String worker = "contract-parse-" + i;
+            int w1 = pw1.get(worker).asInt();
+            int w2 = pw2.get(worker).asInt();
+            int w3 = pw3.get(worker).asInt();
+            assertTrue(w1 > 0 && w2 > w1 && w3 > w2,
+                    "Every worker must show strict per-worker progress between dumps: " + worker);
+        }
 
         JstackReport report = analyzer.analyze(
                 List.of(dir.resolve("dump1.txt"), dir.resolve("dump2.txt"), dir.resolve("dump3.txt")),
