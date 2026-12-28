@@ -55,7 +55,7 @@ class BudgetPrunerTest {
         List<JstackReport.InputFileMeta> minInputs = List.of(
                 new JstackReport.InputFileMeta("d1", "a".repeat(64), "2026-12-28 10:00:00", "OpenJDK 17", 10, 100)
         );
-        JstackReport.Comparability singleComp = new JstackReport.Comparability("SINGLE_DUMP", List.of(), null);
+        JstackReport.Comparability singleComp = new JstackReport.Comparability("SINGLE_DUMP", "SINGLE_DUMP", List.of(), null);
         JstackReport.Summary emptySummary = new JstackReport.Summary(Map.of("d1", 1), Map.of("RUNNABLE", 1), List.of(), List.of());
 
         for (int boundary : new int[]{1000, 10000}) {

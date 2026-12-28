@@ -20,8 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Covers DOT-001 (T1 empty/dangling deadlock evidence, T2 all four single-variable mutations)
- * and DOT-003 (T3/T4/T6 contradictory refusal/signal/budget states).
+ * Covers DOT-001 (T1 empty/dangling deadlock evidence, T2 all four single-variable mutations),
+ * DOT-002 (identity_provenance consistency), and DOT-003 (T3/T4/T6 contradictory refusal/signal/budget states).
  */
 class SemanticValidatorTest {
 
@@ -36,7 +36,7 @@ class SemanticValidatorTest {
         return new JstackReport(
                 "1.0.0", "0.1.0-SNAPSHOT", "jstack", true, false, null,
                 List.of(in),
-                new Comparability("SINGLE_DUMP", List.of(), null),
+                new Comparability("SINGLE_DUMP", "SINGLE_DUMP", List.of(), null),
                 List.of(fact),
                 List.of(),
                 List.of(),
@@ -101,7 +101,7 @@ class SemanticValidatorTest {
         // T3: INCOMPARABLE without INCOMPARABLE_DUMPS refusal
         JstackReport t3 = new JstackReport(
                 base.schemaVersion(), base.toolVersion(), base.sourceType(), base.redacted(), false, null,
-                base.inputs(), new Comparability("INCOMPARABLE", List.of(), "mismatch"),
+                base.inputs(), new Comparability("INCOMPARABLE", "UNVERIFIED", List.of(), "mismatch"),
                 List.of(), List.of(), List.of(), base.summary(), base.evidence(), List.of());
         assertFalse(validator.validate(t3, 12_288).isEmpty(), "T3: INCOMPARABLE without refusal must be rejected");
 
@@ -117,9 +117,16 @@ class SemanticValidatorTest {
         Refusal incomp = new Refusal("INCOMPARABLE_DUMPS", "different JVM", List.of(), List.of());
         JstackReport t6 = new JstackReport(
                 base.schemaVersion(), base.toolVersion(), base.sourceType(), base.redacted(), false, null,
-                base.inputs(), new Comparability("INCOMPARABLE", List.of(), "different JVM"),
+                base.inputs(), new Comparability("INCOMPARABLE", "UNVERIFIED", List.of(), "different JVM"),
                 List.of(), List.of(unchanged), List.of(incomp), base.summary(), base.evidence(), List.of());
         assertFalse(validator.validate(t6, 12_288).isEmpty(), "T6: INCOMPARABLE_DUMPS + UNCHANGED_STACK must be rejected");
+
+        // DOT-002: COMPARABLE with UNVERIFIED identity_provenance must be rejected
+        JstackReport badProv = new JstackReport(
+                base.schemaVersion(), base.toolVersion(), base.sourceType(), base.redacted(), false, null,
+                base.inputs(), new Comparability("COMPARABLE", "UNVERIFIED", List.of(), null),
+                List.of(), List.of(), List.of(), base.summary(), base.evidence(), List.of());
+        assertFalse(validator.validate(badProv, 12_288).isEmpty(), "COMPARABLE with UNVERIFIED provenance must be rejected");
     }
 
     private static JstackReport withEvidence(JstackReport base, Map<String, EvidenceItem> ev) {

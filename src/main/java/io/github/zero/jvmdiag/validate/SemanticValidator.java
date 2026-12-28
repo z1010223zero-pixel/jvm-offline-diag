@@ -2,6 +2,7 @@ package io.github.zero.jvmdiag.validate;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.zero.jvmdiag.jstack.ComparabilityChecker;
 import io.github.zero.jvmdiag.model.JstackReport;
 import io.github.zero.jvmdiag.model.JstackReport.ConfirmedFact;
 import io.github.zero.jvmdiag.model.JstackReport.EvidenceItem;
@@ -17,11 +18,15 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Post-sort, post-redaction, post-pruning semantic validator enforcing DOT-001 and DOT-003:
+ * Post-sort, post-redaction, post-pruning semantic validator enforcing DOT-001, DOT-002, and DOT-003:
  * 1. Evidence reference closure (no dangling evidence_id; confirmed_facts must have >=1 evidence_id).
  * 2. Evidence map key == item.evidence_id; valid source_file_id; 1 <= start <= end <= line_count.
- * 3. Refusal and signal consistency:
- *    - comparability.status == INCOMPARABLE => INCOMPARABLE_DUMPS refusal required & NO UNCHANGED_STACK_ACROSS_SAMPLES signal.
+ * 3. Refusal, signal, and identity_provenance consistency:
+ *    - comparability.status == SINGLE_DUMP <=> identity_provenance == SINGLE_DUMP
+ *    - comparability.status == INCOMPARABLE <=> identity_provenance == UNVERIFIED,
+ *      INCOMPARABLE_DUMPS refusal required & NO UNCHANGED_STACK_ACROSS_SAMPLES signal.
+ *    - comparability.status == COMPARABLE => identity_provenance in
+ *      {EXPLICIT_CAPTURE_IDENTITY, INFERRED_RESIDENT_CONTINUITY}.
  *    - budget_exceeded == true => BUDGET_EXCEEDED refusal required.
  * 4. Final serialized UTF-8 byte size <= maxBytes (when maxBytes > 0) and truncation_summary.actual_bytes == serialized UTF-8 length.
  */
@@ -139,13 +144,27 @@ public final class SemanticValidator {
             }
         }
 
-        // DOT-003: refusal & signal consistency
-        if (report.comparability() != null && "INCOMPARABLE".equals(report.comparability().status())) {
-            if (!hasIncomparableRefusal) {
-                errors.add("comparability.status is INCOMPARABLE but refusals lacks INCOMPARABLE_DUMPS");
-            }
-            if (hasUnchangedSignal) {
-                errors.add("comparability.status is INCOMPARABLE; UNCHANGED_STACK_ACROSS_SAMPLES signal is forbidden");
+        // DOT-002 & DOT-003: comparability identity_provenance & refusal/signal consistency
+        if (report.comparability() != null) {
+            String status = report.comparability().status();
+            String prov = report.comparability().identityProvenance();
+            if ("SINGLE_DUMP".equals(status) && !ComparabilityChecker.PROVENANCE_SINGLE_DUMP.equals(prov)) {
+                errors.add("comparability.status is SINGLE_DUMP but identity_provenance is '" + prov + "'");
+            } else if ("INCOMPARABLE".equals(status)) {
+                if (!ComparabilityChecker.PROVENANCE_UNVERIFIED.equals(prov)) {
+                    errors.add("comparability.status is INCOMPARABLE but identity_provenance is '" + prov + "'");
+                }
+                if (!hasIncomparableRefusal) {
+                    errors.add("comparability.status is INCOMPARABLE but refusals lacks INCOMPARABLE_DUMPS");
+                }
+                if (hasUnchangedSignal) {
+                    errors.add("comparability.status is INCOMPARABLE; UNCHANGED_STACK_ACROSS_SAMPLES signal is forbidden");
+                }
+            } else if ("COMPARABLE".equals(status)) {
+                if (!ComparabilityChecker.PROVENANCE_EXPLICIT.equals(prov)
+                        && !ComparabilityChecker.PROVENANCE_INFERRED.equals(prov)) {
+                    errors.add("comparability.status is COMPARABLE but identity_provenance is '" + prov + "'");
+                }
             }
         }
         if (hasIncomparableRefusal && hasUnchangedSignal) {

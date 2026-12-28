@@ -19,9 +19,10 @@ import java.util.regex.Pattern;
 
 /**
  * Thread pool grouping, idle-worker classification, and cross-dump unchanged-stack detection.
- * - Enforces DOT-002: requires strict non-empty (name, tid, nid) identity across dumps (never falls
- *   back to display-name-only matching when tid or nid is missing) and emits no cross-dump signals
- *   unless comparability.status == COMPARABLE.
+ * - Enforces DOT-002: requires unique, non-empty (name, tid, nid) identity across dumps (never falls
+ *   back to display-name-only matching and refuses ambiguous duplicate (name, tid, nid) matches),
+ *   emits no cross-dump signals unless comparability.status == COMPARABLE, and explicitly propagates
+ *   comparability.identity_provenance into every cross-dump signal.
  * - Enforces Issue #5: requires idle markers across ALL matched samples before classifying
  *   a cross-sample group as likely_idle_worker=true, preserves valid identical-stack signals
  *   when thread states vary across samples, and reports observed_states / state_sequences.
@@ -71,6 +72,7 @@ public final class ThreadPoolAnalyzer {
     public PoolAnalysisResult analyze(
             List<ParsedDump> dumps,
             String comparabilityStatus,
+            String identityProvenance,
             boolean hasConfirmedDeadlock,
             boolean hasLockContention,
             boolean redact,
@@ -132,8 +134,11 @@ public final class ThreadPoolAnalyzer {
                 if (isJvmInternalThread(t0.name()) || t0.stackFrames().isEmpty() || "main".equals(t0.name())) {
                     continue;
                 }
-                // DOT-002: Never correlate threads across dumps without both native tid and OS nid.
+                // DOT-002: Never correlate threads across dumps without unique, non-empty (name, tid, nid).
                 if (t0.tid() == null || t0.tid().isBlank() || t0.nid() == null || t0.nid().isBlank()) {
+                    continue;
+                }
+                if (findUniqueSameThread(first, t0.name(), t0.tid(), t0.nid()) == null) {
                     continue;
                 }
                 String topSig0 = topFramesSignature(t0.stackFrames(), 5);
@@ -142,7 +147,7 @@ public final class ThreadPoolAnalyzer {
                 boolean allMatch = true;
 
                 for (int d = 1; d < dumps.size(); d++) {
-                    ParsedThread found = findSameThread(dumps.get(d), t0.name(), t0.tid(), t0.nid());
+                    ParsedThread found = findUniqueSameThread(dumps.get(d), t0.name(), t0.tid(), t0.nid());
                     if (found == null || !topSig0.equals(topFramesSignature(found.stackFrames(), 5))) {
                         allMatch = false;
                         break;
@@ -180,6 +185,10 @@ public final class ThreadPoolAnalyzer {
 
             List<String> nonIdleEvidenceIds = new ArrayList<>();
             int nonIdleGroupCount = 0;
+            boolean explicitIdentity = ComparabilityChecker.PROVENANCE_EXPLICIT.equals(identityProvenance);
+            String provenanceNote = explicitIdentity
+                    ? ""
+                    : " (inferred resident-thread continuity; no explicit capture session ID)";
 
             for (Map.Entry<String, List<List<ParsedThread>>> entry : unchangedSeriesBySignature.entrySet()) {
                 String groupKey = entry.getKey();
@@ -216,17 +225,19 @@ public final class ThreadPoolAnalyzer {
                 details.put("observed_states", new ArrayList<>(observedStates));
                 details.put("state_sequences", new ArrayList<>(stateSequences));
                 details.put("state_consistent_across_samples", stateConsistent);
+                details.put("identity_provenance", identityProvenance);
+                details.put("same_jvm_provenance_certain", explicitIdentity);
                 details.put("evidence_scope", "top_5_frames_and_states_across_all_" + dumps.size() + "_samples");
                 details.put("top_frames", safeFrames);
 
                 String summaryText = idle
                         ? "Observed " + threadSeries.size() + " likely idle pool worker(s) ("
                         + safePoolPattern + ") at normal queue-wait frames across all "
-                        + dumps.size() + " samples; not a hang."
+                        + dumps.size() + " samples" + provenanceNote + "; not a hang."
                         : "Observed " + threadSeries.size() + " non-idle thread(s) ("
                         + safePoolPattern + ") with unchanged top-5 stack frames across "
                         + dumps.size() + " samples (states=" + groupState
-                        + "); stack equality alone does not prove a hang.";
+                        + ")" + provenanceNote + "; stack equality alone does not prove a hang.";
 
                 signals.add(new Signal(
                         "UNCHANGED_STACK_ACROSS_SAMPLES",
@@ -290,10 +301,15 @@ public final class ThreadPoolAnalyzer {
                 || name.startsWith("JFR ");
     }
 
-    private static ParsedThread findSameThread(ParsedDump dump, String name, String tid, String nid) {
+    /**
+     * Returns the unique thread matching (name, tid, nid) in {@code dump}, or {@code null}
+     * if zero OR multiple threads share that identity (refusing ambiguous correlation).
+     */
+    private static ParsedThread findUniqueSameThread(ParsedDump dump, String name, String tid, String nid) {
         if (tid == null || tid.isBlank() || nid == null || nid.isBlank()) {
             return null;
         }
+        ParsedThread matched = null;
         for (ParsedThread t : dump.threads()) {
             if (!t.name().equals(name)) {
                 continue;
@@ -301,9 +317,12 @@ public final class ThreadPoolAnalyzer {
             if (!tid.equals(t.tid()) || !nid.equals(t.nid())) {
                 continue;
             }
-            return t;
+            if (matched != null) {
+                return null; // Ambiguous duplicate (name, tid, nid) within the same dump
+            }
+            matched = t;
         }
-        return null;
+        return matched;
     }
 
     private static String topFramesSignature(List<String> frames, int depth) {

@@ -28,14 +28,15 @@ Every CLI report separates findings into three mutually exclusive buckets:
    - **Independent reporting rule**: Single-dump verified deadlocks are still reported in `confirmed_facts` even when multi-dump comparability is `INCOMPARABLE`.
 2. **`signals`**
    - Objective, repeatable observations requiring additional runtime/code context before concluding a fault.
-   - Phase 1: `UNCHANGED_STACK_ACROSS_SAMPLES` (only emitted when `comparability.status == COMPARABLE` and `>= 2` independent samples exist). Cross-sample thread tracking requires strict non-empty `(name, tid, nid)` matching across dumps and never falls back to display-name-only matching when `tid` or `nid` is missing (`DOT-002` / `Issue #5`).
-   - **Cross-sample state & idle evidence scope (Issue #5)**:
+   - Phase 1: `UNCHANGED_STACK_ACROSS_SAMPLES` (only emitted when `comparability.status == COMPARABLE` and `>= 2` independent samples exist). Cross-sample thread tracking requires unique, non-empty `(name, tid, nid)` matching across dumps, never falls back to display-name-only matching when `tid` or `nid` is missing, and skips ambiguous duplicate `(name, tid, nid)` threads within a dump (`DOT-002` / `Issue #5`).
+   - **Cross-sample state, provenance & idle evidence scope (DOT-002 / Issue #5)**:
+     - Every `UNCHANGED_STACK_ACROSS_SAMPLES` signal carries `identity_provenance` (`EXPLICIT_CAPTURE_IDENTITY` vs. `INFERRED_RESIDENT_CONTINUITY`) and `same_jvm_provenance_certain` (`true` only when explicit capture identity matched across all dumps), preventing downstream agents from treating heuristic resident-thread continuity as independently verified same-JVM provenance.
      - Top-5 stack equality across samples is preserved even when thread states vary across samples; `details` reports `observed_states`, `state_sequences`, `state_consistent_across_samples`, `evidence_scope`, and sets `thread_state` to `"MIXED"` when multiple states are observed (never summarizing a multi-sample group with only sample 0's state).
      - `likely_idle_worker: true` is set **only** when **every** matched sample in the series matches a known idle marker (`ThreadPoolExecutor.getTask`, `LinkedBlockingQueue.take`, `SynchronousQueue.transfer`, `ForkJoinPool.awaitWork`, `EPoll.wait`, etc.) and is not `BLOCKED`; an idle marker that disappears in a later sample never triggers a cross-sample idle classification.
    - **RUNNABLE caution**: `RUNNABLE` state in `jstack` does not prove active CPU consumption.
 3. **`refusals`**
    - Explicit machine-readable refusal codes (all emitted as schema-compliant, `SemanticValidator`-verified JSON on stdout with exit code `0`, within `--max-bytes`):
-     - `INCOMPARABLE_DUMPS`: Cross-dump comparability gate failed (duplicate files, non-increasing/identical timestamps, header mismatch, window exceeded, resident-thread `(tid, nid)` identity mismatch, or capture session header mismatch).
+     - `INCOMPARABLE_DUMPS`: Cross-dump comparability gate failed (duplicate files, non-increasing/identical timestamps, header mismatch, window exceeded, resident-thread `(tid, nid)` identity mismatch or duplicate `tid`/`nid`, or capture session header mismatch).
      - `INSUFFICIENT_EVIDENCE`: Non-idle threads show unchanged stacks across samples, but no verified deadlock, lock contention chain, queue depth, or task-progress telemetry exists.
      - `INPUT_LIMIT_EXCEEDED`: Input file exceeds configured byte or line safety limits (`--max-file-bytes` / `--max-lines`). Stops reading before full parse, records `file_hash_sha256: null` when rejected before hashing, emits `confirmed_facts: []`, `signals: []`, `evidence: {}`, and `refusals: [INPUT_LIMIT_EXCEEDED]` with `evidence_ids: []`.
      - `BUDGET_EXCEEDED`: Output exceeds `max_bytes` even after pruning unreferenced optional sections; conclusions are withheld rather than dropping pinned evidence.
@@ -50,24 +51,28 @@ JSON Schema structural validation alone cannot detect dangling references or con
    - `k == evidence[k].evidence_id`
    - `evidence[k].source_file_id` exists in `inputs[]`
    - `raw_line_range` is `[start, end]` with `1 <= start <= end <= inputs[source_file_id].line_count`
-4. Refusal, signal & budget consistency (DOT-003 / Issue #4):
-   - `comparability.status == INCOMPARABLE` requires `INCOMPARABLE_DUMPS` in `refusals` and forbids `UNCHANGED_STACK_ACROSS_SAMPLES` in `signals`.
+4. Comparability provenance, refusal, signal & budget consistency (DOT-002 / DOT-003 / Issue #4):
+   - `comparability.status == SINGLE_DUMP` requires `identity_provenance == SINGLE_DUMP`.
+   - `comparability.status == INCOMPARABLE` requires `identity_provenance == UNVERIFIED`, `INCOMPARABLE_DUMPS` in `refusals`, and forbids `UNCHANGED_STACK_ACROSS_SAMPLES` in `signals`.
+   - `comparability.status == COMPARABLE` requires `identity_provenance` in `{EXPLICIT_CAPTURE_IDENTITY, INFERRED_RESIDENT_CONTINUITY}`.
    - `budget_exceeded == true` requires `BUDGET_EXCEEDED` in `refusals`.
    - Final serialized UTF-8 byte length written to `stdout` MUST be `<= max_bytes`.
    - Whenever `truncation_summary` is present, `truncation_summary.actual_bytes` MUST exactly equal the final serialized UTF-8 byte length (guaranteed via bounded fixed-point convergence across decimal digit boundaries).
 
 ## 5. Cross-Dump Comparability & Independent Sampling Gate (DOT-002)
 
-Before emitting any cross-dump signal (`>= 2` input files), `ComparabilityChecker` evaluates mandatory checks without silently reordering inputs:
+Before emitting any cross-dump signal (`>= 2` input files), `ComparabilityChecker` evaluates mandatory checks without silently reordering inputs and emits an explicit `comparability.identity_provenance`:
 
 1. **`UNIQUE_INDEPENDENT_SAMPLES`**: All inputs must have distinct `file_hash_sha256` digests (rejects repeated upload of the same dump).
 2. **`JVM_HEADER_MATCH`**: Non-empty, identical `Full thread dump ...` JVM banner across all inputs.
 3. **`TIMESTAMP_MONOTONIC`**: All dump header timestamps must exist and be **strictly increasing** (`ts[i] > ts[i-1]`), rejecting reverse order and identical timestamps.
 4. **`TIME_WINDOW_WITHIN_LIMIT`**: Total span `ts[last] - ts[first] <= max_window_minutes` (default `30`).
-5. **`RESIDENT_THREAD_CONTINUITY`**: Extracts resident system threads (`Reference Handler`, `Finalizer`, `Signal Dispatcher`, `Notification Thread`, `Common-Cleaner`, `Service Thread`, `VM Thread`, `GC Thread#0`) with both non-empty native `tid` (ASLR `JavaThread*` pointer) and OS `nid`. Requires `>= 3` resident threads per dump including all 3 core HotSpot daemons (`Reference Handler`, `Finalizer`, `Signal Dispatcher`), zero missing `tid`/`nid`, zero duplicate resident thread names, and 100% `(tid, nid)` identity match for shared resident threads across all dumps (rejects different JVM processes, restarts, container PID-namespace `nid` reuse, or stripped dumps lacking JVM identity).
-6. **`CAPTURE_SESSION_IDENTITY`** (when optional `# jvm_instance_id=` or `# capture_session=` header comments appear in lines 1..5): All dumps must carry the same session identifier.
-
-If any check fails, `comparability.status` is `INCOMPARABLE`, `INCOMPARABLE_DUMPS` is emitted, and cross-dump signals are suppressed while single-dump verified deadlocks remain reported.
+5. **`CAPTURE_SESSION_IDENTITY`** (when optional `# jvm_instance_id=` or `# capture_session=` header comments appear in lines 1..5): All dumps must carry the same session identifier; partial presence or mismatch fails comparability.
+6. **`RESIDENT_THREAD_CONTINUITY`**: Extracts resident system threads (`Reference Handler`, `Finalizer`, `Signal Dispatcher`, `Notification Thread`, `Common-Cleaner`, `Service Thread`, `Monitor Deflation Thread`, `C1 CompilerThread0`, `C2 CompilerThread0`) with both non-empty native `tid` (ASLR `JavaThread*` pointer) and OS `nid`. Requires `>= 3` resident threads per dump including all 3 core HotSpot daemons (`Reference Handler`, `Finalizer`, `Signal Dispatcher`), zero missing `tid`/`nid`, zero duplicate resident thread names, zero duplicate/shared `tid` or `nid` across resident threads, and 100% `(tid, nid)` identity match for shared resident threads across all dumps.
+7. **Explicit Provenance Distinction**:
+   - `EXPLICIT_CAPTURE_IDENTITY`: All dumps carry matching `# jvm_instance_id=` / `# capture_session=` headers corroborated by `RESIDENT_THREAD_CONTINUITY`.
+   - `INFERRED_RESIDENT_CONTINUITY`: Standard raw `jstack -l` dumps without capture session headers; continuity is explicitly marked as heuristic/inferred (not independently proven) in both `comparability.identity_provenance` and cross-dump signal `details`.
+   - `UNVERIFIED`: Any check failed (`status == INCOMPARABLE`), `INCOMPARABLE_DUMPS` is emitted, and cross-dump signals are suppressed while single-dump verified deadlocks remain reported.
 
 ## 6. Item-Level Budget & Compact `BUDGET_EXCEEDED` Mode (DOT-003 & Issue #4)
 
@@ -81,7 +86,7 @@ If any check fails, `comparability.status` is `INCOMPARABLE`, `INCOMPARABLE_DUMP
 
 ## 7. Security, Redaction & Resource Limits (DOT-005, DOT-006 & Issue #1)
 
-- **Default Redaction (`--redact`)**: Applied consistently across **all** exported report text fields (JVM banner, thread/pool names, lock contention details, confirmed fact/signal/refusal summaries, comparability check details, warnings, and evidence frames/lines). Masks URLs, userinfo URIs, email addresses, IPv4 and full/compressed IPv6 addresses, absolute Unix/Windows path prefixes, full or truncated PEM private key blocks, composite authentication headers (`Bearer`, `Basic`, `Digest`, `OAuth`, `AWS4-HMAC-SHA256`, `ApiKey`, `Token`, multi-value `Cookie`/`Set-Cookie`, `X-Api-Key`/`X-Auth-Token`), quoted/escaped-quoted/unquoted compound secret key-values, and common token prefixes while preserving Java package/class/method names, timestamps, source line numbers, lock IDs, and `nid`/`tid`.
+- **Default Redaction (`--redact`)**: Applied consistently across **all** exported report text fields (JVM banner, thread/pool names, lock contention details, confirmed fact/signal/refusal summaries, comparability check details, warnings, and evidence frames/lines). Masks URLs, userinfo URIs, email addresses, IPv4 and full/compressed IPv6 addresses, absolute Unix/Windows path prefixes, full or truncated PEM private key blocks, composite authentication headers (`Bearer`, `Basic`, `Digest`, `OAuth`, `AWS4-HMAC-SHA256`, `ApiKey`, `Token`, multi-value `Cookie`/`Set-Cookie`, `X-Api-Key`/`X-Auth-Token`), quoted/escaped-quoted/unquoted compound secret key-values, and common token prefixes while preserving Java package/class/method names, timestamps, source line numbers, lock IDs, and `nid`/`tid`. Verified with explicit positive arrival controls (`redact=false` proving every synthetic marker reaches the serialized JSON surface before asserting zero leakage under `redact=true`).
 - **Parser Guardrails**: Configurable caps on input file size (`--max-file-bytes`, default 50 MiB) and line count (`--max-lines`, default 500,000), returning machine-readable `INPUT_LIMIT_EXCEEDED` JSON on violation.
 - **Cloud Agent Trust Boundary**: Running an offline CLI with redaction **does not make a cloud-hosted Coding Agent offline**. Redacted summaries and local source code read by the Agent may still be transmitted to the model provider. `SKILL.md` is workflow guidance only and is never a security boundary.
 

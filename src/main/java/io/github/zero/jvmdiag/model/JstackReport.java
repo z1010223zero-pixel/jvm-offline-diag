@@ -47,6 +47,7 @@ public record JstackReport(
 
     public record Comparability(
             @JsonProperty("status") String status,
+            @JsonProperty("identity_provenance") String identityProvenance,
             @JsonProperty("checks") List<ComparabilityCheck> checks,
             @JsonProperty("reason") String reason
     ) {}

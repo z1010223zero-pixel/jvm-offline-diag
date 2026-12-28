@@ -96,8 +96,9 @@ public final class JstackAnalyzer {
                 String safeReason = Redactor.redact(limitEx.getMessage(), options.redact());
                 boolean multiFile = files.size() > 1;
                 Comparability comp = multiFile
-                        ? new Comparability("INCOMPARABLE", List.of(), "Input limit exceeded before multi-dump comparison could run")
-                        : new Comparability("SINGLE_DUMP", List.of(), null);
+                        ? new Comparability("INCOMPARABLE", ComparabilityChecker.PROVENANCE_UNVERIFIED, List.of(),
+                                "Input limit exceeded before multi-dump comparison could run")
+                        : new Comparability("SINGLE_DUMP", ComparabilityChecker.PROVENANCE_SINGLE_DUMP, List.of(), null);
                 List<Refusal> refusals = new ArrayList<>();
                 refusals.add(new Refusal(
                         "INPUT_LIMIT_EXCEEDED",
@@ -143,6 +144,7 @@ public final class JstackAnalyzer {
         ThreadPoolAnalyzer.PoolAnalysisResult poolRes = poolAnalyzer.analyze(
                 dumps,
                 comparability.status(),
+                comparability.identityProvenance(),
                 !lockRes.confirmedFacts().isEmpty(),
                 !lockRes.lockContentionTop().isEmpty(),
                 options.redact(),
@@ -204,6 +206,6 @@ public final class JstackAnalyzer {
         for (ComparabilityCheck c : comp.checks()) {
             safeChecks.add(new ComparabilityCheck(c.check(), c.passed(), Redactor.redact(c.detail(), true)));
         }
-        return new Comparability(comp.status(), safeChecks, Redactor.redact(comp.reason(), true));
+        return new Comparability(comp.status(), comp.identityProvenance(), safeChecks, Redactor.redact(comp.reason(), true));
     }
 }

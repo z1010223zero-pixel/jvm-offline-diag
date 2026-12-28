@@ -16,15 +16,21 @@ import java.util.Set;
 /**
  * Enforces DOT-002 cross-dump comparability and independent-sampling rules.
  * Refuses cross-dump comparison on duplicate files, non-strictly-increasing timestamps,
- * header mismatches, excessive windows, mismatched capture session identity, or
- * missing/mismatched resident JVM thread (tid + nid) identity.
- * Requires >= 3 resident system threads including core HotSpot daemons
- * (Reference Handler, Finalizer, Signal Dispatcher) with 100% (tid, nid) stability
- * and no missing/duplicate resident IDs across dumps.
+ * header mismatches, excessive windows, mismatched/partial capture session identity, or
+ * missing/mismatched/ambiguous resident JVM thread (tid + nid) identity.
+ * Explicitly distinguishes EXPLICIT_CAPTURE_IDENTITY (matching # jvm_instance_id / # capture_session
+ * across all dumps corroborated by resident daemon continuity) from INFERRED_RESIDENT_CONTINUITY
+ * (heuristic continuity inferred solely from >= 3 unique core/resident system threads when no
+ * capture session header is present) and UNVERIFIED (INCOMPARABLE).
  */
 public final class ComparabilityChecker {
 
     public static final int DEFAULT_MAX_WINDOW_MINUTES = 30;
+    public static final String PROVENANCE_SINGLE_DUMP = "SINGLE_DUMP";
+    public static final String PROVENANCE_EXPLICIT = "EXPLICIT_CAPTURE_IDENTITY";
+    public static final String PROVENANCE_INFERRED = "INFERRED_RESIDENT_CONTINUITY";
+    public static final String PROVENANCE_UNVERIFIED = "UNVERIFIED";
+
     private static final int MIN_RESIDENT_THREADS = 3;
 
     private static final Set<String> CORE_RESIDENT_THREADS = Set.of(
@@ -47,7 +53,7 @@ public final class ComparabilityChecker {
 
     public Comparability check(List<ParsedDump> dumps, int maxWindowMinutes) {
         if (dumps.size() <= 1) {
-            return new Comparability("SINGLE_DUMP", List.of(), null);
+            return new Comparability("SINGLE_DUMP", PROVENANCE_SINGLE_DUMP, List.of(), null);
         }
 
         List<ComparabilityCheck> checks = new ArrayList<>();
@@ -133,6 +139,7 @@ public final class ComparabilityChecker {
 
         // 5. CAPTURE_SESSION_IDENTITY (if any dump declares # jvm_instance_id / # capture_session, all must match)
         boolean anySessionDeclared = dumps.stream().anyMatch(d -> d.captureSessionId() != null && !d.captureSessionId().isBlank());
+        boolean explicitSessionVerified = false;
         if (anySessionDeclared) {
             String baseSession = dumps.get(0).captureSessionId();
             boolean sessionPassed = (baseSession != null && !baseSession.isBlank());
@@ -150,6 +157,7 @@ public final class ComparabilityChecker {
                     }
                 }
             }
+            explicitSessionVerified = sessionPassed;
             checks.add(new ComparabilityCheck("CAPTURE_SESSION_IDENTITY", sessionPassed, sessionDetail));
             if (!sessionPassed) {
                 failureReasons.add(sessionDetail);
@@ -157,9 +165,11 @@ public final class ComparabilityChecker {
         }
 
         // 6. RESIDENT_THREAD_CONTINUITY (strictly requires >= 3 resident system threads including
-        //    all core HotSpot daemons with non-empty, non-duplicate (tid, nid) pairs and 100% match)
+        //    all core HotSpot daemons with non-empty, unique tid and unique nid, and 100% match)
         boolean continuityPassed = true;
-        String continuityDetail = "All core and resident system thread (tid, nid) pairs match across all dumps";
+        String continuityDetail = explicitSessionVerified
+                ? "All core and resident system thread (tid, nid) pairs match across all dumps (corroborated by explicit capture/JVM instance identity)"
+                : "Heuristic same-JVM continuity inferred from matching core/resident system thread (tid, nid) pairs across all dumps (no explicit # jvm_instance_id / # capture_session header; same-JVM provenance is inferred, not independently proven)";
         ResidentIdentity baseResident = extractResidentTidNidPairs(dumps.get(0));
         if (!baseResident.valid()) {
             continuityPassed = false;
@@ -197,20 +207,23 @@ public final class ComparabilityChecker {
         }
 
         if (failureReasons.isEmpty()) {
-            return new Comparability("COMPARABLE", checks, null);
+            String provenance = explicitSessionVerified ? PROVENANCE_EXPLICIT : PROVENANCE_INFERRED;
+            return new Comparability("COMPARABLE", provenance, checks, null);
         }
-        return new Comparability("INCOMPARABLE", checks, String.join("; ", failureReasons));
+        return new Comparability("INCOMPARABLE", PROVENANCE_UNVERIFIED, checks, String.join("; ", failureReasons));
     }
 
     private record ResidentIdentity(
             Map<String, String> pairs,
             boolean hasMissingIdOnResident,
             boolean hasDuplicateResidentName,
+            boolean hasDuplicateResidentTidOrNid,
             boolean hasAllCoreDaemons
     ) {
         boolean valid() {
             return !hasMissingIdOnResident
                     && !hasDuplicateResidentName
+                    && !hasDuplicateResidentTidOrNid
                     && hasAllCoreDaemons
                     && pairs.size() >= MIN_RESIDENT_THREADS;
         }
@@ -222,6 +235,9 @@ public final class ComparabilityChecker {
             if (hasDuplicateResidentName) {
                 return "Duplicate resident system thread name in " + sourceFileId;
             }
+            if (hasDuplicateResidentTidOrNid) {
+                return "Duplicate or ambiguous tid/nid shared across resident system threads in " + sourceFileId;
+            }
             if (!hasAllCoreDaemons) {
                 return "Missing required core HotSpot resident daemon thread(s) (Reference Handler / Finalizer / Signal Dispatcher) in " + sourceFileId;
             }
@@ -232,13 +248,19 @@ public final class ComparabilityChecker {
 
     private static ResidentIdentity extractResidentTidNidPairs(ParsedDump dump) {
         Map<String, String> map = new HashMap<>();
+        Set<String> seenTids = new HashSet<>();
+        Set<String> seenNids = new HashSet<>();
         boolean missingId = false;
         boolean duplicateName = false;
+        boolean duplicateTidOrNid = false;
         for (ParsedThread t : dump.threads()) {
             if (RESIDENT_SYSTEM_THREADS.contains(t.name())) {
                 if (t.tid() == null || t.tid().isBlank() || t.nid() == null || t.nid().isBlank()) {
                     missingId = true;
                     continue;
+                }
+                if (!seenTids.add(t.tid()) || !seenNids.add(t.nid())) {
+                    duplicateTidOrNid = true;
                 }
                 if (map.put(t.name(), t.tid() + "|" + t.nid()) != null) {
                     duplicateName = true;
@@ -246,6 +268,6 @@ public final class ComparabilityChecker {
             }
         }
         boolean hasCore = map.keySet().containsAll(CORE_RESIDENT_THREADS);
-        return new ResidentIdentity(map, missingId, duplicateName, hasCore);
+        return new ResidentIdentity(map, missingId, duplicateName, duplicateTidOrNid, hasCore);
     }
 }

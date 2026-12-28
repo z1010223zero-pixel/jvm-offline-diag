@@ -272,10 +272,6 @@ class LockAnalyzerTest {
 
     @Test
     void timedTryLockAndDiagnosticParkBlockerDoNotTriggerFalseDeadlock(@TempDir Path tmp) throws Exception {
-        // Issue #2 negative cases:
-        // 1. Timed tryLock(timeout) -> TIMED_WAITING (parking) + parkNanos: bounded wait, NOT a deadlock.
-        // 2. Diagnostic-only LockSupport.park(blocker) where blocker happens to be a held ReentrantLock$Sync
-        //    without any AbstractQueuedSynchronizer.acquire / ReentrantLock lock-acquire frame.
         String timedTryLockDump = """
                 2026-12-28 10:00:00
                 Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
@@ -391,14 +387,14 @@ class LockAnalyzerTest {
         assertEquals(2, footerFacts.size(),
                 "Both independent JVM deadlock footer cycles must be preserved without overwriting");
 
-        // Verify distinct non-overlapping footer evidence line ranges
+        // Pin exact non-overlapping footer evidence line ranges for bt06_dual_deadlock/dump1.txt
         String evId1 = footerFacts.get(0).evidenceIds().get(0);
         String evId2 = footerFacts.get(1).evidenceIds().get(0);
         assertNotEquals(evId1, evId2);
         List<Integer> range1 = report.evidence().get(evId1).rawLineRange();
         List<Integer> range2 = report.evidence().get(evId2).rawLineRange();
-        assertTrue(range1.get(1) < range2.get(0),
-                "First deadlock footer range " + range1 + " must end strictly before second range " + range2);
+        assertEquals(List.of(165, 188), range1, "First deadlock footer range must match exact fixture lines");
+        assertEquals(List.of(190, 215), range2, "Second deadlock footer range must match exact fixture lines");
 
         // Verify unique thread attribution for each cycle
         Set<Set<Object>> cycleThreadSets = footerFacts.stream()

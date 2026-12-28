@@ -17,11 +17,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Covers DOT-002 independent sampling & JVM continuity negative cases:
- * duplicate file re-upload, reverse timestamp order, missing JVM identity,
- * fewer than 3 core resident daemons, container PID/nid reuse across different ASLR tid instances,
- * mismatched explicit capture session headers, strict (name, tid, nid) cross-dump matching without
- * display-name-only fallback, and preserving single-dump verified deadlock even when dumps are INCOMPARABLE.
+ * Covers DOT-002 independent sampling & JVM continuity negative/positive cases:
+ * - duplicate file re-upload, reverse timestamp order, missing JVM identity,
+ * - fewer than 3 core resident daemons, duplicate tid/nid across resident threads,
+ * - container PID/nid reuse across different ASLR tid instances,
+ * - mismatched/partial explicit capture session headers,
+ * - explicit capture identity (EXPLICIT_CAPTURE_IDENTITY) vs heuristic resident continuity
+ *   (INFERRED_RESIDENT_CONTINUITY) propagation into signals,
+ * - strict unique (name, tid, nid) cross-dump matching (no name-only fallback and no guessing on
+ *   duplicate (name, tid, nid) workers),
+ * - preserving single-dump verified deadlock even when dumps are INCOMPARABLE.
  */
 class ComparabilityAndDedupTest {
 
@@ -35,6 +40,7 @@ class ComparabilityAndDedupTest {
         JstackReport report = analyzer.analyze(List.of(dump1, dump1), JstackAnalyzer.Options.defaults());
 
         assertEquals("INCOMPARABLE", report.comparability().status());
+        assertEquals("UNVERIFIED", report.comparability().identityProvenance());
         assertTrue(report.comparability().checks().stream()
                 .anyMatch(c -> "UNIQUE_INDEPENDENT_SAMPLES".equals(c.check()) && !c.passed()));
         assertTrue(report.refusals().stream().anyMatch(r -> "INCOMPARABLE_DUMPS".equals(r.code())));
@@ -48,6 +54,7 @@ class ComparabilityAndDedupTest {
         JstackReport report = analyzer.analyze(List.of(dump2, dump1), JstackAnalyzer.Options.defaults());
 
         assertEquals("INCOMPARABLE", report.comparability().status());
+        assertEquals("UNVERIFIED", report.comparability().identityProvenance());
         assertTrue(report.comparability().checks().stream()
                 .anyMatch(c -> "TIMESTAMP_MONOTONIC".equals(c.check()) && !c.passed()));
         assertTrue(report.refusals().stream().anyMatch(r -> "INCOMPARABLE_DUMPS".equals(r.code())));
@@ -72,6 +79,7 @@ class ComparabilityAndDedupTest {
 
         JstackReport report = analyzer.analyze(List.of(f1, f2), JstackAnalyzer.Options.defaults());
         assertEquals("INCOMPARABLE", report.comparability().status());
+        assertEquals("UNVERIFIED", report.comparability().identityProvenance());
         assertTrue(report.comparability().checks().stream()
                 .anyMatch(c -> "RESIDENT_THREAD_CONTINUITY".equals(c.check()) && !c.passed()));
         assertTrue(report.signals().isEmpty());
@@ -79,7 +87,6 @@ class ComparabilityAndDedupTest {
 
     @Test
     void fewerThanThreeCoreResidentDaemonsIsRejected(@TempDir Path tempDir) throws Exception {
-        // Only 2 resident threads (missing Signal Dispatcher) must fail the strengthened DOT-002 gate.
         String dump1 = """
                 2026-12-28 05:30:00
                 Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
@@ -105,6 +112,44 @@ class ComparabilityAndDedupTest {
         JstackReport report = analyzer.analyze(List.of(f1, f2), JstackAnalyzer.Options.defaults());
         assertTrue(validator.validate(report, 12_288).isEmpty());
         assertEquals("INCOMPARABLE", report.comparability().status());
+        assertEquals("UNVERIFIED", report.comparability().identityProvenance());
+        assertTrue(report.comparability().checks().stream()
+                .anyMatch(c -> "RESIDENT_THREAD_CONTINUITY".equals(c.check()) && !c.passed()));
+        assertTrue(report.signals().isEmpty());
+    }
+
+    @Test
+    void duplicateTidOrNidAcrossResidentThreadsIsRejectedAsIncomparable(@TempDir Path tempDir) throws Exception {
+        // Two distinct resident threads sharing the same nid (0x10) must fail RESIDENT_THREAD_CONTINUITY.
+        String dump1 = """
+                2026-12-28 05:30:00
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
+
+                "Reference Handler" #2 daemon prio=10 os_prio=0 tid=0x00007f1100022000 nid=0x10 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+                \tat java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+
+                "Finalizer" #3 daemon prio=8 os_prio=0 tid=0x00007f1100024000 nid=0x10 in Object.wait()
+                   java.lang.Thread.State: WAITING (on object monitor)
+                \tat java.lang.Object.wait(Native Method)
+
+                "Signal Dispatcher" #4 daemon prio=9 os_prio=0 tid=0x00007f1100026000 nid=0x12 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+
+                "worker-1" #12 prio=5 os_prio=0 tid=0x00007f1100099000 nid=0x20 waiting on condition
+                   java.lang.Thread.State: TIMED_WAITING (sleeping)
+                \tat java.lang.Thread.sleep(Native Method)
+                """;
+        String dump2 = dump1.replace("05:30:00", "05:30:05");
+        Path f1 = tempDir.resolve("dup_res_id_1.txt");
+        Path f2 = tempDir.resolve("dup_res_id_2.txt");
+        Files.writeString(f1, dump1, StandardCharsets.UTF_8);
+        Files.writeString(f2, dump2, StandardCharsets.UTF_8);
+
+        JstackReport report = analyzer.analyze(List.of(f1, f2), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(report, 12_288).isEmpty());
+        assertEquals("INCOMPARABLE", report.comparability().status());
+        assertEquals("UNVERIFIED", report.comparability().identityProvenance());
         assertTrue(report.comparability().checks().stream()
                 .anyMatch(c -> "RESIDENT_THREAD_CONTINUITY".equals(c.check()) && !c.passed()));
         assertTrue(report.signals().isEmpty());
@@ -112,8 +157,6 @@ class ComparabilityAndDedupTest {
 
     @Test
     void containerPidReuseWithDifferentTidIsRejectedAsIncomparable(@TempDir Path tempDir) throws Exception {
-        // Two restarted container JVMs can reuse identical low OS nid values (e.g., 0x10, 0x11, 0x12),
-        // but ASLR assigns different native JavaThread* tid addresses.
         String dump1 = """
                 2026-12-28 05:30:00
                 Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
@@ -159,6 +202,7 @@ class ComparabilityAndDedupTest {
 
         JstackReport report = analyzer.analyze(List.of(f1, f2), JstackAnalyzer.Options.defaults());
         assertEquals("INCOMPARABLE", report.comparability().status());
+        assertEquals("UNVERIFIED", report.comparability().identityProvenance());
         assertTrue(report.comparability().checks().stream()
                 .anyMatch(c -> "RESIDENT_THREAD_CONTINUITY".equals(c.check()) && !c.passed()));
         assertTrue(report.refusals().stream().anyMatch(r -> "INCOMPARABLE_DUMPS".equals(r.code())));
@@ -190,15 +234,65 @@ class ComparabilityAndDedupTest {
 
         JstackReport report = analyzer.analyze(List.of(f1, f2), JstackAnalyzer.Options.defaults());
         assertEquals("INCOMPARABLE", report.comparability().status());
+        assertEquals("UNVERIFIED", report.comparability().identityProvenance());
         assertTrue(report.comparability().checks().stream()
                 .anyMatch(c -> "CAPTURE_SESSION_IDENTITY".equals(c.check()) && !c.passed()));
         assertTrue(report.refusals().stream().anyMatch(r -> "INCOMPARABLE_DUMPS".equals(r.code())));
     }
 
     @Test
+    void distinguishesExplicitCaptureIdentityFromInferredResidentContinuity(@TempDir Path tempDir) throws Exception {
+        String body = """
+                2026-12-28 05:30:00
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
+
+                "Reference Handler" #2 daemon prio=10 os_prio=0 tid=0x00007f1100022000 nid=0x10 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+                \tat java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+
+                "Finalizer" #3 daemon prio=8 os_prio=0 tid=0x00007f1100024000 nid=0x11 in Object.wait()
+                   java.lang.Thread.State: WAITING (on object monitor)
+                \tat java.lang.Object.wait(Native Method)
+
+                "Signal Dispatcher" #4 daemon prio=9 os_prio=0 tid=0x00007f1100026000 nid=0x12 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+
+                "sync-worker-1" #12 prio=5 os_prio=0 tid=0x00007f1100099000 nid=0x20 waiting on condition
+                   java.lang.Thread.State: TIMED_WAITING (sleeping)
+                \tat java.lang.Thread.sleep(Native Method)
+                \tat com.example.SyncJob.run(SyncJob.java:42)
+                """;
+        // Case A: no explicit capture header -> INFERRED_RESIDENT_CONTINUITY
+        Path inf1 = tempDir.resolve("inf_1.txt");
+        Path inf2 = tempDir.resolve("inf_2.txt");
+        Files.writeString(inf1, body, StandardCharsets.UTF_8);
+        Files.writeString(inf2, body.replace("05:30:00", "05:30:10"), StandardCharsets.UTF_8);
+
+        JstackReport inferredReport = analyzer.analyze(List.of(inf1, inf2), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(inferredReport, 12_288).isEmpty());
+        assertEquals("COMPARABLE", inferredReport.comparability().status());
+        assertEquals("INFERRED_RESIDENT_CONTINUITY", inferredReport.comparability().identityProvenance());
+        assertEquals(1, inferredReport.signals().size());
+        assertEquals("INFERRED_RESIDENT_CONTINUITY", inferredReport.signals().get(0).details().get("identity_provenance"));
+        assertEquals(Boolean.FALSE, inferredReport.signals().get(0).details().get("same_jvm_provenance_certain"));
+
+        // Case B: matching # jvm_instance_id -> EXPLICIT_CAPTURE_IDENTITY
+        Path exp1 = tempDir.resolve("exp_1.txt");
+        Path exp2 = tempDir.resolve("exp_2.txt");
+        Files.writeString(exp1, "# jvm_instance_id=svc-alpha:pid-42\n" + body, StandardCharsets.UTF_8);
+        Files.writeString(exp2, "# jvm_instance_id=svc-alpha:pid-42\n" + body.replace("05:30:00", "05:30:10"), StandardCharsets.UTF_8);
+
+        JstackReport explicitReport = analyzer.analyze(List.of(exp1, exp2), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(explicitReport, 12_288).isEmpty());
+        assertEquals("COMPARABLE", explicitReport.comparability().status());
+        assertEquals("EXPLICIT_CAPTURE_IDENTITY", explicitReport.comparability().identityProvenance());
+        assertEquals(1, explicitReport.signals().size());
+        assertEquals("EXPLICIT_CAPTURE_IDENTITY", explicitReport.signals().get(0).details().get("identity_provenance"));
+        assertEquals(Boolean.TRUE, explicitReport.signals().get(0).details().get("same_jvm_provenance_certain"));
+    }
+
+    @Test
     void missingTidOrNidOnWorkerDoesNotFallbackToNameOnlyMatching(@TempDir Path tempDir) throws Exception {
-        // DOT-002 / Issue #5: Even when two dumps pass comparability, a worker thread missing tid/nid
-        // must NEVER be matched across dumps by display name alone.
         String dump1 = """
                 2026-12-28 05:30:00
                 Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
@@ -233,12 +327,54 @@ class ComparabilityAndDedupTest {
     }
 
     @Test
+    void duplicateWorkerNameTidNidInDumpRefusesAmbiguousCrossDumpSignal(@TempDir Path tempDir) throws Exception {
+        // Two workers sharing the exact same (name, tid, nid) inside one dump are ambiguous and must be skipped.
+        String dump1 = """
+                2026-12-28 05:30:00
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
+
+                "Reference Handler" #2 daemon prio=10 os_prio=0 tid=0x00007f1100022000 nid=0x10 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+                \tat java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+
+                "Finalizer" #3 daemon prio=8 os_prio=0 tid=0x00007f1100024000 nid=0x11 in Object.wait()
+                   java.lang.Thread.State: WAITING (on object monitor)
+                \tat java.lang.Object.wait(Native Method)
+
+                "Signal Dispatcher" #4 daemon prio=9 os_prio=0 tid=0x00007f1100026000 nid=0x12 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+
+                "dup-worker-1" #12 prio=5 os_prio=0 tid=0x00007f1100099000 nid=0x20 waiting on condition
+                   java.lang.Thread.State: TIMED_WAITING (sleeping)
+                \tat java.lang.Thread.sleep(Native Method)
+                \tat com.example.Job.run(Job.java:42)
+
+                "dup-worker-1" #13 prio=5 os_prio=0 tid=0x00007f1100099000 nid=0x20 waiting on condition
+                   java.lang.Thread.State: TIMED_WAITING (sleeping)
+                \tat java.lang.Thread.sleep(Native Method)
+                \tat com.example.Job.run(Job.java:42)
+                """;
+        String dump2 = dump1.replace("05:30:00", "05:30:10");
+        Path f1 = tempDir.resolve("dup_worker_1.txt");
+        Path f2 = tempDir.resolve("dup_worker_2.txt");
+        Files.writeString(f1, dump1, StandardCharsets.UTF_8);
+        Files.writeString(f2, dump2, StandardCharsets.UTF_8);
+
+        JstackReport report = analyzer.analyze(List.of(f1, f2), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(report, 12_288).isEmpty());
+        assertEquals("COMPARABLE", report.comparability().status());
+        assertTrue(report.signals().isEmpty(),
+                "Ambiguous duplicate (name, tid, nid) workers must NOT emit cross-dump signals");
+    }
+
+    @Test
     void singleDumpDeadlockStillReportedEvenWhenPairedWithIncomparableDump() throws Exception {
         Path deadlockDump = Path.of("fixtures/jstack/bt01_deadlock/dump1.txt");
         Path otherJvmDump = Path.of("fixtures/jstack/bt04_incomparable/jvm_b_dump1.txt");
         JstackReport report = analyzer.analyze(List.of(deadlockDump, otherJvmDump), JstackAnalyzer.Options.defaults());
 
         assertEquals("INCOMPARABLE", report.comparability().status());
+        assertEquals("UNVERIFIED", report.comparability().identityProvenance());
         assertTrue(report.refusals().stream().anyMatch(r -> "INCOMPARABLE_DUMPS".equals(r.code())));
         assertTrue(report.signals().stream().noneMatch(s -> "UNCHANGED_STACK_ACROSS_SAMPLES".equals(s.code())));
         assertFalse(report.confirmedFacts().isEmpty(), "Single-dump verified deadlock must still be reported");

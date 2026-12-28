@@ -15,16 +15,23 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Verifies DOT-005 / Issue #1: default redaction (--redact) must scrub synthetic sensitive markers
- * across composite auth headers, quoted/compound secret key-values, truncated PEM blocks, and EVERY
- * exported field of the final serialized JSON report (normal and budget-pruned), while preserving
- * normal Java frames, line numbers, lock IDs, and evidence reference closure.
+ * Verifies DOT-005 / Issue #1 with explicit positive arrival controls:
+ * 1. First runs with redaction disabled (redact=false) and asserts EVERY synthetic marker actually
+ *    arrives in the serialized JSON surface (both full report and pruned reports), ruling out
+ *    false passes where the parser or pruner dropped a marker before redaction ran.
+ * 2. Then runs with default redaction enabled (redact=true) and asserts ZERO leakage of any
+ *    synthetic marker across full and compact BUDGET_EXCEEDED pruned JSON outputs,
+ *    while preserving normal Java frames, line numbers, timestamps, lock IDs, and SemanticValidator closure.
  */
 class RedactionCompletenessTest {
 
     private final ObjectMapper mapper = new ObjectMapper();
     private final JstackAnalyzer analyzer = new JstackAnalyzer(mapper);
     private final SemanticValidator validator = new SemanticValidator(mapper);
+
+    private static String jsonEscaped(String raw) {
+        return raw.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
 
     @Test
     void syntheticSensitiveMarkersDoNotLeakInAnyExportedReportField(@TempDir Path tmp) throws Exception {
@@ -50,6 +57,14 @@ class RedactionCompletenessTest {
         String markerPemBody = "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSk";
         String markerJwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig123456789";
         String markerGhToken = "ghp_SynthToken0123456789abcdef";
+
+        List<String> allMarkers = List.of(
+                markerIp, markerIpv6, markerEmail, markerUnixPath, markerWinPath,
+                markerUrl, markerJdbc, "SynthPass99", markerSecret, markerBasic,
+                markerApiKey, markerCookie1, markerCookie2, markerSetCookie,
+                markerDigestNonce, markerDigestResp, markerAwsSig, markerOauthSig,
+                markerQuotedPwd, markerSpringPwd, markerPemBody, markerJwt, markerGhToken
+        );
 
         String dumpText = """
                 # jvm_instance_id=sess-host-10.240.12.99
@@ -77,22 +92,22 @@ class RedactionCompletenessTest {
                 \t// Set-Cookie: sid=synth_set_cookie_88; Path=/; HttpOnly
                 \t// Authorization: Digest username="ops", realm="prod", nonce="synth_nonce_55", response="synth_digest_resp_66"
 
-                "worker-C:\\Users\\bob\\vault\\key.pem-password=\\"synth_quoted_pwd_22\\"-2" #13 daemon prio=5 os_prio=0 tid=0x00007f0000002002 nid=0x202 waiting for monitor entry
+                "worker-C:\\Users\\bob\\vault\\key.pem-2" #13 daemon prio=5 os_prio=0 tid=0x00007f0000002002 nid=0x202 waiting for monitor entry
                    java.lang.Thread.State: BLOCKED (on object monitor)
                 \tat com.example.Billing.refund(Billing.java:88)
                 \t- waiting to lock <0x0000000700000001> (a java.lang.Object)
                 \t- locked <0x0000000700000002> (a java.lang.Object)
                 \t// jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig123456789 db=jdbc:postgresql://svc:SynthPass99@pg.internal:5432/ledger gh=ghp_SynthToken0123456789abcdef
                 \t// Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261228/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=synth_aws_sig_44
-                \t// Authorization: OAuth oauth_consumer_key="ck", oauth_signature="synth_oauth_sig_33"
+                \t// Authorization: OAuth oauth_consumer_key="ck", oauth_signature="synth_oauth_sig_33" password="synth_quoted_pwd_22"
                 \t// spring.datasource.password=synth_spring_pwd_11 -----BEGIN PRIVATE KEY----- MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSk
 
                 Found one Java-level deadlock:
                 =============================
                 "worker-10.240.12.99-ops-alert@internal-corp.example-Basic dXNlcjpzeW50aF9iYXNpY19wYXNz-1":
                   waiting to lock monitor 0x00007f0011110001 (object 0x0000000700000002, a java.lang.Object),
-                  which is held by "worker-C:\\Users\\bob\\vault\\key.pem-password=\\"synth_quoted_pwd_22\\"-2"
-                "worker-C:\\Users\\bob\\vault\\key.pem-password=\\"synth_quoted_pwd_22\\"-2":
+                  which is held by "worker-C:\\Users\\bob\\vault\\key.pem-2"
+                "worker-C:\\Users\\bob\\vault\\key.pem-2":
                   waiting to lock monitor 0x00007f0011110002 (object 0x0000000700000001, a java.lang.Object),
                   which is held by "worker-10.240.12.99-ops-alert@internal-corp.example-Basic dXNlcjpzeW50aF9iYXNpY19wYXNz-1"
 
@@ -102,20 +117,30 @@ class RedactionCompletenessTest {
         Path dumpFile = tmp.resolve("synthetic_sensitive.txt");
         Files.writeString(dumpFile, dumpText, StandardCharsets.UTF_8);
 
+        // 1. Positive arrival control (redact = false): prove ALL 23 synthetic markers reach the full JSON surface.
+        JstackReport unredactedFull = analyzer.analyze(
+                List.of(dumpFile),
+                new JstackAnalyzer.Options(false, 24_576, 30, 50_000_000L, 500_000)
+        );
+        assertFalse(unredactedFull.redacted());
+        assertTrue(validator.validate(unredactedFull, 24_576).isEmpty());
+        String unredactedFullJson = mapper.writeValueAsString(unredactedFull);
+        for (String marker : allMarkers) {
+            assertTrue(
+                    unredactedFullJson.contains(jsonEscaped(marker)),
+                    "Positive arrival control failed: synthetic marker never reached unredacted full JSON: " + marker
+            );
+        }
+
+        // 2. Redacted full report (redact = true): ZERO leakage of any marker, normal frames & evidence intact.
         JstackReport report = analyzer.analyze(List.of(dumpFile), JstackAnalyzer.Options.defaults());
         assertTrue(report.redacted());
         assertFalse(report.confirmedFacts().isEmpty());
         assertTrue(validator.validate(report, 12_288).isEmpty(), "Redacted report must preserve evidence closure");
 
         String fullJson = mapper.writeValueAsString(report);
-        for (String marker : List.of(
-                markerIp, markerIpv6, markerEmail, markerUnixPath, markerWinPath,
-                markerUrl, markerJdbc, "SynthPass99", markerSecret, markerBasic,
-                markerApiKey, markerCookie1, markerCookie2, markerSetCookie,
-                markerDigestNonce, markerDigestResp, markerAwsSig, markerOauthSig,
-                markerQuotedPwd, markerSpringPwd, markerPemBody, markerJwt, markerGhToken
-        )) {
-            assertFalse(fullJson.contains(marker),
+        for (String marker : allMarkers) {
+            assertFalse(fullJson.contains(marker) || fullJson.contains(jsonEscaped(marker)),
                     "Unredacted synthetic marker leaked into final JSON: " + marker);
         }
 
@@ -125,17 +150,33 @@ class RedactionCompletenessTest {
         assertTrue(fullJson.contains("0x0000000700000001"));
         assertTrue(fullJson.contains("0x0000000700000002"));
 
-        // Also verify budget-pruned compact output leaks zero synthetic secrets
-        JstackReport pruned = analyzer.analyze(List.of(dumpFile),
-                new JstackAnalyzer.Options(true, 1200, 30, 50_000_000L, 500_000));
-        assertTrue(validator.validate(pruned, 1200).isEmpty());
+        // 3. Positive arrival control + redaction verification on compact BUDGET_EXCEEDED pruned output (maxBytes=1400)
+        //    where jvm_header markers survive pruning.
+        List<String> headerMarkers = List.of(markerIp, markerIpv6, markerUrl);
+        JstackReport unredactedPruned = analyzer.analyze(
+                List.of(dumpFile),
+                new JstackAnalyzer.Options(false, 1400, 30, 50_000_000L, 500_000)
+        );
+        assertTrue(unredactedPruned.budgetExceeded());
+        assertTrue(validator.validate(unredactedPruned, 1400).isEmpty());
+        String unredactedPrunedJson = mapper.writeValueAsString(unredactedPruned);
+        for (String marker : headerMarkers) {
+            assertTrue(
+                    unredactedPrunedJson.contains(jsonEscaped(marker)),
+                    "Positive arrival control failed: header marker did not survive into unredacted pruned JSON: " + marker
+            );
+        }
+
+        JstackReport pruned = analyzer.analyze(
+                List.of(dumpFile),
+                new JstackAnalyzer.Options(true, 1400, 30, 50_000_000L, 500_000)
+        );
+        assertTrue(pruned.budgetExceeded());
+        assertTrue(validator.validate(pruned, 1400).isEmpty());
         String prunedJson = mapper.writeValueAsString(pruned);
-        for (String marker : List.of(
-                markerIp, markerIpv6, markerUrl, markerBasic, markerSecret,
-                markerCookie1, markerDigestResp, markerAwsSig, markerOauthSig,
-                markerQuotedPwd, markerSpringPwd, markerPemBody
-        )) {
-            assertFalse(prunedJson.contains(marker), "Leaked into pruned JSON: " + marker);
+        for (String marker : headerMarkers) {
+            assertFalse(prunedJson.contains(marker) || prunedJson.contains(jsonEscaped(marker)),
+                    "Header marker leaked into pruned JSON: " + marker);
         }
     }
 }

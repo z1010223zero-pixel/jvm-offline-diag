@@ -118,6 +118,7 @@
       "additionalProperties": false,
       "required": [
         "status",
+        "identity_provenance",
         "checks",
         "reason"
       ],
@@ -128,6 +129,15 @@
             "SINGLE_DUMP",
             "COMPARABLE",
             "INCOMPARABLE"
+          ]
+        },
+        "identity_provenance": {
+          "type": "string",
+          "enum": [
+            "SINGLE_DUMP",
+            "EXPLICIT_CAPTURE_IDENTITY",
+            "INFERRED_RESIDENT_CONTINUITY",
+            "UNVERIFIED"
           ]
         },
         "checks": {

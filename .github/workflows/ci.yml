@@ -31,7 +31,7 @@ jobs:
       - name: Install jsonschema
         run: pip install jsonschema
 
-      - name: Run CLI on BT-01..BT-04 and negative fixtures and validate against JSON Schema
+      - name: Run CLI on BT-01..BT-06 and negative fixtures and validate against JSON Schema
         run: |
           CP="target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)"
           mkdir -p /tmp/diag-out
@@ -39,6 +39,8 @@ jobs:
           java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt02_idle_pool/dump1.txt fixtures/jstack/bt02_idle_pool/dump2.txt fixtures/jstack/bt02_idle_pool/dump3.txt > /tmp/diag-out/bt02.json
           java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt03_unchanged_no_progress/dump1.txt fixtures/jstack/bt03_unchanged_no_progress/dump2.txt fixtures/jstack/bt03_unchanged_no_progress/dump3.txt > /tmp/diag-out/bt03.json
           java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt04_incomparable/jvm_a_dump1.txt fixtures/jstack/bt04_incomparable/jvm_b_dump1.txt > /tmp/diag-out/bt04.json
+          java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt05_reentrant_lock_deadlock/dump1.txt > /tmp/diag-out/bt05.json
+          java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt06_dual_deadlock/dump1.txt > /tmp/diag-out/bt06.json
           java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt01_deadlock/dump1.txt --max-bytes 1200 > /tmp/diag-out/bt01_budget.json
           java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt02_idle_pool/dump1.txt fixtures/jstack/bt02_idle_pool/dump1.txt > /tmp/diag-out/neg_duplicate.json
           java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt02_idle_pool/dump3.txt fixtures/jstack/bt02_idle_pool/dump1.txt > /tmp/diag-out/neg_out_of_order.json
