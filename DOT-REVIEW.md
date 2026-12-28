@@ -144,3 +144,12 @@
 - **实际 Coding Agent · PENDING**：AGENT_E2E_PROTOCOL 已定义正/反例及旧版本拒绝；执行表仍为空。按真实 provider 项目级发现/加载、精确 CLI/Skill SHA、实际工具调用及默认脱敏报告、盲测答案与证据对照单独验收，不把直接阅读文件视为安装成功。无真实 Agent session 证据。
 
 JDK21 冒烟门槛实质推进；全量真值和 live Skill 未通过，Phase 2/正式发布仍不可据此自动放行。未改开发分支或 Issue。
+
+## 审核记录 010 · 2026-12-28 23:11（UTC+8）
+
+审核对象：[main@757ae32](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/757ae32c122ba22bd0456d68fd6034cf08426235)，完整 SHA `757ae32c122ba22bd0456d68fd6034cf08426235`；独立模型 GPT-6.2 Astra Ultra。向前 1、落后 0，3 文件（CI、verifier、tracker），生产代码未变；基础保护与独立审计链核实。[精确 CI 52318992218/JDK17 job161808587023](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52318992218/job/161808587023) 及 [JDK21 job161808586335](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52318992218/job/161808586335) 各45/45、零失败/跳过；JDK17 10 CLI、TDA 3.2 对照保持，JDK21 实采9份、4 CLI 分别5479/8802/8301/2465B；两 job 的真实 verifier 均输出 11/11 mutation negative cases rejected。未本地重跑。
+
+- **DOT-009 · VERIFIED（BT01–04 增强断言范围）**：verify_jdk21_live.py 现在逐输入对照原始 SHA256、字节数及行数；BT02 四 worker 严格正向任务进展并核对汇总、非空 idle 组4成员/3样本及推断来源；BT03 零确证事实、非确定身份、拒判，BT01 精确故障成员与证据引用，BT04 明确 resident continuity 失败。原空信号/错误确证的验收缺口已闭合，并有 11 个变异负例。证据核对:50–85 是范围/引用校验而非逐行独立核实实际 raw 内容；BT02 证据线程名为预期集合非空子集、至少两来源，不能据此宣称每组四线程全部证据逐样本核验；M7 变异同时影响汇总，不是单独隔离每 worker 断言。CI 未上传 artifacts，未独立下载重算临时输出。本轮未发现新增具体产品回归，不把以上强度限制夸大为实测误诊。
+- DOT-001–008 维持原限定范围 VERIFIED，#1–5 closed。实际 JDK21 BT05/06、2+3 双环独立 MXBean 真值仍不在本轮覆盖；真实 Coding Agent 的项目级加载/实际调用、盲测决策和证据引用未执行。
+
+原 P2 验收精度闭合，真实 Agent 与上述额外真实输入边界另列，不自动宣称 Phase 2/发布就绪。本轮仅更新独立审计文档。
