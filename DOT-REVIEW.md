@@ -89,3 +89,15 @@
 - **DOT-007 · P1 · OPEN（新发现，非本轮引入）**：JstackParser:166–186 遇新死锁 footer 重设当前段，224–230 仅在最终总数保存。[OpenJDK 17 输出逻辑](https://github.com/openjdk/jdk17u/blob/master/src/hotspot/share/runtime/vmOperations.cpp#L193-L205) 为每环单独页头、最后一个总数。独立合成控制流验证两段仅保存后段；旧 3b3b92b 同样存在。等待图即使补出环也不能恢复丢失的 JVM 确证行区间。验收：真实输出格式的双独立环，每段分别保留完整 footer 证据与唯一归属，确保总数及行号一致；无 footer/单环不回归。此为源码和独立控制流检查，未实际运行项目 CLI 复现双环。
 
 本轮仅更新独立记录及已获授权的既有 Issues，#1/#2/#5 留待复验，#3/#4 已确认关闭。未修改开发分支。
+
+## 审核记录 005 · 2026-12-28 18:11（UTC+8）
+
+审核对象：[main@4406541](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/44065412f644078b0b88796d64ee9ab505ce1056)，完整 SHA `44065412f644078b0b88796d64ee9ab505ce1056`；独立模型 GPT-6.2 Astra Ultra。相对上轮向前 1、落后 0，13 文件变化。基础保护与审计链核实。精确 [CI 52267895845/job 161637314800](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52267895845/job/161637314800) 原始日志：Temurin 17.0.21+2，37/37、零跳过，8 份 CLI JSON 结构检查，紧预算 1146B、超限拒判 718B、固定 TDA 3.2 对照。未本地执行项目。
+
+- **DOT-001/003/004/006 · VERIFIED（原范围）**：维持已验收状态，#3/#4 保持关闭。
+- **DOT-002 · P1 · REOPENED**，关联 [#5](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/5)：三个常驻线程比对收紧；ThreadPoolAnalyzer:293–305 缺 tid/nid 时不再按同名回退，原状态/idle 及 BT02 每 worker 真值维持通过。ComparabilityChecker:134–201 仍允许采集身份缺省时由常驻匹配判 COMPARABLE；233–249 的身份唯一性校验仍需排除歧义。补可靠来源证明或明确区分推断连续性，证据不足不生成确定跨实例信号。无实际跨 JVM 误诊观察。#5 追加验证并保持 OPEN。
+- **DOT-005 · P1 · REOPENED**，关联 [#1](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/1)：复合字段处理及合成回归改善；至少一组断言尚未证明其合成标记到达被测出口。补关闭脱敏或独立解析时的正向到达证据，再验开启时完整输出不含秘密、正常内容/行号不受损。未观察真实泄露，不公开敏感未修复细节。#1 保持 OPEN。
+- **DOT-007 · VERIFIED（双环 HotSpot17 夹具范围）**：JstackParser:176–193,231–234,368–385 在新段前保存上一段；LockAnalyzerTest:379–414 实际断言两个 JVM_REPORTED_DEADLOCK、非重叠证据及独立参与线程组，不是两个推断图环。独立逐行核对 BT06：165–188 对应第一组，190–215 对应第二组（末行为总数）；两处各自仅含正确参与者。测试尚未固定每组精确端点，且 CI 此项走 analyzer、未用 BT06 经实际 CLI；真实 JDK21 2+3 环及独立 ThreadMXBean 锁拥有者真值仍待更强验收，不宣称已通过实时采集。
+- **[#2](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/2) · VERIFIED（限定增强）**：LockAnalyzer:150–165,286–310 将 ownable synchronizer 环约束到明确所有者、对象及获取证据；LockAnalyzerTest:234–345 无主、无环、有限时等待和仅诊断 blocker 负例通过；348–375 对 BT05 HotSpot17 夹具先得 JVM 确证，去 footer 后仍恰得一个独占锁环。9 项 LockAnalyzerTest 全过，原覆盖范围增强闭环，已补评并关闭。不泛化至所有自定义同步器或永久挂死判定。
+
+本轮除独立审计更新外，#2 已补证据结案，#1/#5 补证据保持 OPEN。真实 JDK21 输入及 Coding Agent 端到端未测，诊断契约暂不冻结。
