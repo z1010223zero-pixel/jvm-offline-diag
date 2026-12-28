@@ -58,3 +58,16 @@
 - 对比上轮 SHA：向前 1 提交、落后 0；仅新增 `.github/CODEOWNERS` 一行。该文件不单独证明强制审批或执行授权。两分支基础保护规则未变。
 - 当前 tree 共 8 文件；仍无 Java 实现、构建、测试或 CI workflow。精确 SHA Actions runs、check-runs、commit statuses 均为 0，非 CI 通过。
 - DOT-001（P1）、DOT-002（P1）、DOT-003（P2）保持 OPEN；未提交修复或新验收证据，无新增技术阻断。未重复运行已知结构反例；CLI、JDK 17/21 输入、真实 Agent 和 TDA 对照仍未测。
+
+## 审核记录 003 · 2026-12-28 15:58（UTC+8）
+
+审核对象：[main@3b3b92b](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/3b3b92b460900b7424d7039eeb5c4d899d9540d0)（完整 SHA：`3b3b92b460900b7424d7039eeb5c4d899d9540d0`）。独立模型 GPT-6.2 Astra Ultra。相对上轮向前 5 提交、落后 0；38 文件变化。基础规则与审计分支连续性核实。
+
+**已有可运行 CLI，建议继续内测，诊断契约暂不冻结。** 独立核查精确 SHA 的 [CI run 52251627528](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52251627528) job 161584017785 原始日志：Java17 18/18 测试，7 组 CLI 产物结构校验，BT-01 紧预算 1159B，固定 TDA 3.2 对照成功；不是本地独立重跑。JDK21 真实输入与 Coding Agent 端到端未验。
+
+- **DOT-001 · VERIFIED**：`JstackAnalyzer:134–138` 调用后处理语义验证，`SemanticValidatorTest:49–95` 覆盖原拒绝例，结合精确 SHA CI 已闭环原缺陷。
+- **DOT-002 · P1 · REOPENED**：重复/逆序等负例已覆盖，但 `ComparabilityChecker:122–165` 仍未充分证明独立采样来自同一 JVM；仅凭同名线程与本机 ID 不能排除跨主机、命名空间或重启重号。BT02 仅记录池总进展，未独立证明同一 worker 进展。补充采集会话/进程开始标识的可信关联、跨实例负例及每 worker 真值。
+- **DOT-003 · P2 · REOPENED（出口预算）**：原矛盾样例及 1200B 场景已过；`Main.java:93–99` 的 println 增加行分隔符，`SemanticValidator:158–167`、`BudgetPrunerTest:27–39` 仅测 JSON 字符串。以正好等于 payload 大小的预算测真实 stdout byte[]，明确行分隔符计入范围。此为静态推演，未运行边界 CLI。
+- **DOT-004 · P1 · OPEN**：`LockAnalyzer.java:90–145,221–226` 用线程显示名作为等待图节点，两同名线程可把无环链折成假环；独立合成三节点图验证 ID 区分时无环、显示名投影后有环，未运行 JVM CLI。改用单份 dump 内可靠唯一实例键，显示名仅展示，加入同名伪环负例、真实同名环正例。
+- **DOT-005 · P1 · OPEN**：默认脱敏完整性仍需补证。对最终完整报告的所有出口字段实施合成标记回归，确保没有未经处理的敏感内容；不披露具体尚未修复的安全细节。未观察到实际数据泄露。
+- **DOT-006 · P2 · OPEN**：`ARCHITECTURE:29–34` 承诺机器可读 INPUT_LIMIT_EXCEEDED，`JstackParser:50–55,89–96` / `Main:98–102` 路径为异常、stderr、exit1。统一拒判契约，实际 CLI 超限负例核验 JSON/错误退出与字节预算，不伪造证据。源码核查，未实际执行。
