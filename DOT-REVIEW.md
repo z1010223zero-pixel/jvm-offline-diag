@@ -133,3 +133,14 @@
 - **DOT-008 · VERIFIED（冻结 schema、版本拒绝及配套 Skill 约定范围）**：ARCHITECTURE:104–107 与 SKILL:31–39 明确旧版/过渡报告不兼容，须从原 dump 重新生成、不补造 provenance；核对 CLI 检查名一致。verify_schema_compat.py:101–110,128–175 执行旧/新双向矩阵及过渡版本双拒绝，原始 CI 逐项确认。旧 multi-dump 夹具为人工构造，新版为真实 BT01 CLI；消费者为 Python 模拟，非历史旧 CLI 文件或真实第三方消费者，未宣称该范围兼容或实际 Coding Agent 已通过。
 
 当前 #1–5 均 closed，DOT-001–008 在上述限定范围内已验证。Phase 1 仍需单列真实 JDK21 运行/输入、实际 Coding Agent 端到端验收；不将源码/CI 合格直接等同发布就绪。未改开发分支。
+
+## 审核记录 009 · 2026-12-28 22:11（UTC+8）
+
+审核对象：[main@d2dfdf6](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/d2dfdf65b9fef9b38c70d2d23baa5820060af079)，完整 SHA `d2dfdf65b9fef9b38c70d2d23baa5820060af079`；独立模型 GPT-6.2 Astra Ultra。向前 1、落后 0，5 文件，诊断生产代码未变，两分支基础保护及独立审计链核实。精确 CI [JDK17 job 161782588294](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52311383463/job/161782588294) 45/45、10 CLI JSON、固定 TDA3.2 哈希通过；[JDK21 job 161782588601](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52311383463/job/161782588601) Temurin21.0.13.1+2-LTS，45/45、零跳过。
+
+- **JDK21 运行及 BT01–04 实际平台线程采样 · VERIFIED（冒烟范围）**：ci.yml:82–97、FixtureGenerator:44–54 从五个新 JVM 以 jstack -l 采样 1+3+3+2=9 份，实际 CLI 四报告 5479/8802/8301/2465B 均通过 v1.1 schema，脚本原始日志确认通过。与固定 JDK17 输入分开验收；当前 CI 没有上传原始夹具/报告，未独立复算其哈希/行号。实际 JDK21 BT05/06、2+3 双独立环及 MXBean 真值仍未测，不扩大覆盖范围。
+- DOT-001–008 保持限定 VERIFIED；#1–5 保持 closed，未发现新增产品具体回归。
+- **DOT-009 · P2 · OPEN（独立验收精度，非已观察误诊）**：verify_jdk21_live.py:65–81 对 BT02 仅检查可比、无确证/拒判，漏掉全部 idle 信号也能通过，未核验 FixtureGenerator:131–141 的逐 worker 任务进展真值；BT03 仅需存在相应信号和拒判，不排除同时错误确证。补实际逐 worker 进展单调/成功对照、idle 成员及 provenance、BT03 无确证事实与非确定身份声明，并验证突变负例使 gate 失败。BT01/04 进一步约束确切成员/失败原因和证据归属，不把任一标记当全量诊断真值。未本地执行，不重复打开原 Issue。
+- **实际 Coding Agent · PENDING**：AGENT_E2E_PROTOCOL 已定义正/反例及旧版本拒绝；执行表仍为空。按真实 provider 项目级发现/加载、精确 CLI/Skill SHA、实际工具调用及默认脱敏报告、盲测答案与证据对照单独验收，不把直接阅读文件视为安装成功。无真实 Agent session 证据。
+
+JDK21 冒烟门槛实质推进；全量真值和 live Skill 未通过，Phase 2/正式发布仍不可据此自动放行。未改开发分支或 Issue。
