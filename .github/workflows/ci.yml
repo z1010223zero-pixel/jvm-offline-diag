@@ -54,3 +54,44 @@ jobs:
           curl -fsSL -o /tmp/tda-3.2.jar https://github.com/irockel/tda/releases/download/3.2/tda-3.2.jar
           echo "3363988aaa54f526fff88ccef30dc520d98e02bc2a58c2381d0e1a45d4f21e1a  /tmp/tda-3.2.jar" | sha256sum -c -
           python3 scripts/compare_tda32.py --tda-jar /tmp/tda-3.2.jar --classpath "$CP" --out-json /tmp/tda32-comparison.json
+
+  jdk21-platform-thread-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Run Maven tests on JDK 21 runtime
+        run: mvn -B test
+
+      - name: Set up Python for Draft 2020-12 Schema validation
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install jsonschema
+        run: pip install jsonschema
+
+      - name: Capture live HotSpot JDK 21 platform-thread jstack -l dumps (BT-01..BT-04) and verify CLI + Schema v1.1.0
+        run: |
+          java -version
+          CP="target/classes:target/test-classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)"
+          mkdir -p /tmp/jdk21-fixtures/bt01 /tmp/jdk21-fixtures/bt02 /tmp/jdk21-fixtures/bt03 /tmp/jdk21-fixtures/bt04 /tmp/jdk21-out
+          java -cp "$CP" io.github.zero.jvmdiag.fixtures.FixtureGenerator bt01 /tmp/jdk21-fixtures/bt01
+          java -cp "$CP" io.github.zero.jvmdiag.fixtures.FixtureGenerator bt02 /tmp/jdk21-fixtures/bt02
+          java -cp "$CP" io.github.zero.jvmdiag.fixtures.FixtureGenerator bt03 /tmp/jdk21-fixtures/bt03
+          java -cp "$CP" io.github.zero.jvmdiag.fixtures.FixtureGenerator bt04a /tmp/jdk21-fixtures/bt04
+          java -cp "$CP" io.github.zero.jvmdiag.fixtures.FixtureGenerator bt04b /tmp/jdk21-fixtures/bt04
+          java -cp "$CP" io.github.zero.jvmdiag.Main jstack /tmp/jdk21-fixtures/bt01/dump1.txt > /tmp/jdk21-out/bt01.json
+          java -cp "$CP" io.github.zero.jvmdiag.Main jstack /tmp/jdk21-fixtures/bt02/dump1.txt /tmp/jdk21-fixtures/bt02/dump2.txt /tmp/jdk21-fixtures/bt02/dump3.txt > /tmp/jdk21-out/bt02.json
+          java -cp "$CP" io.github.zero.jvmdiag.Main jstack /tmp/jdk21-fixtures/bt03/dump1.txt /tmp/jdk21-fixtures/bt03/dump2.txt /tmp/jdk21-fixtures/bt03/dump3.txt > /tmp/jdk21-out/bt03.json
+          java -cp "$CP" io.github.zero.jvmdiag.Main jstack /tmp/jdk21-fixtures/bt04/jvm_a_dump1.txt /tmp/jdk21-fixtures/bt04/jvm_b_dump1.txt > /tmp/jdk21-out/bt04.json
+          python3 scripts/validate_schema.py schemas/jstack-report-v1.1.json /tmp/jdk21-out/*.json
+          python3 scripts/verify_jdk21_live.py --fixtures-dir /tmp/jdk21-fixtures --out-dir /tmp/jdk21-out --expected-major 21

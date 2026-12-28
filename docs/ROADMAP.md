@@ -8,7 +8,8 @@
 - Implemented streaming `JstackParser`, `Redactor`, `ComparabilityChecker` (DOT-002), `LockAnalyzer`, `ThreadPoolAnalyzer`, `BudgetPruner` (DOT-003), and post-prune `SemanticValidator` (DOT-001 & DOT-003).
 - Added real HotSpot JDK 17 `FixtureGenerator` and frozen fixtures for `BT-01` .. `BT-04` (including `BT-02` independent task-completion `ground_truth.json`).
 - Added GitHub Actions CI workflow (`.github/workflows/ci.yml`) running `mvn test` and Python `Draft202012Validator` (`scripts/validate_schema.py`).
-- **Remaining before Phase 2**: Independent audit verification of `DOT-001..003` / `BT-01..04`, pinned TDA 3.2 baseline comparison on the same fixtures, and authorized end-to-end Coding Agent validation.
+- **Completed in Phase 1**: Independent audit verification of `DOT-001`..`DOT-008` and Issues `#1`..`#5` (Audit 008 @ `7015dea`), pinned TDA 3.2 baseline comparison (`docs/TDA_3_2_BASELINE.md`), and live HotSpot JDK 21 platform-thread CI verification (`jdk21-platform-thread-verify` job).
+- **Remaining before Phase 2**: Authorized live Coding Agent end-to-end validation per [`docs/AGENT_E2E_PROTOCOL.md`](AGENT_E2E_PROTOCOL.md) (Phase 2 Unified G1 GC remains gated until this completes).
 
 ## Phase 2: HotSpot JDK 17 Unified G1 GC Analyzer
 - Add `gc` subcommand supporting HotSpot JDK 17 `-Xlog:gc*` (G1).
