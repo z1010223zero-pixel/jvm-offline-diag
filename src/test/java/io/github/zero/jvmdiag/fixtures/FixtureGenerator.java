@@ -1,10 +1,16 @@
 package io.github.zero.jvmdiag.fixtures;
 
 import java.io.IOException;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
+import java.lang.management.ThreadMXBean;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -17,14 +23,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
- * Generates real HotSpot JDK 17 jstack -l fixtures for Phase 1 blind tests (BT-01 .. BT-04).
- * Uses real platform threads and captures live jstack -l output via ProcessBuilder.
+ * Generates real HotSpot JDK 17/21 jstack -l fixtures for Phase 1 blind tests (BT-01 .. BT-06).
+ * Uses real platform threads and captures live jstack -l output via ProcessBuilder, plus
+ * independent ThreadMXBean ground truth for deadlock cases and per-worker task completion ground truth for BT-02.
  */
 public class FixtureGenerator {
 
     public static void main(String[] args) throws Exception {
         if (args.length < 2) {
-            System.err.println("Usage: FixtureGenerator <mode: bt01|bt02|bt03|bt04a|bt04b> <outputDir>");
+            System.err.println("Usage: FixtureGenerator <mode: bt01|bt02|bt03|bt04a|bt04b|bt05|bt06> <outputDir>");
             System.exit(2);
         }
         String mode = args[0];
@@ -37,11 +44,13 @@ public class FixtureGenerator {
             case "bt03" -> runBt03UnchangedNoProgress(outDir);
             case "bt04a" -> runBt04JvmInstance(outDir, "jvm_a_dump1.txt", "order-sync-a");
             case "bt04b" -> runBt04JvmInstance(outDir, "jvm_b_dump1.txt", "order-sync-b");
+            case "bt05" -> runBt05ReentrantLockDeadlock(outDir);
+            case "bt06" -> runBt06DualDeadlock2Plus3(outDir);
             default -> throw new IllegalArgumentException("Unknown mode: " + mode);
         }
     }
 
-    private static void captureJstack(Path targetFile) throws IOException, InterruptedException {
+    private static String captureJstack(Path targetFile) throws IOException, InterruptedException {
         long pid = ProcessHandle.current().pid();
         Process p = new ProcessBuilder("jstack", "-l", String.valueOf(pid))
                 .redirectErrorStream(true)
@@ -52,6 +61,62 @@ public class FixtureGenerator {
             throw new IllegalStateException("jstack failed with rc=" + rc + ": " + output);
         }
         Files.writeString(targetFile, output, StandardCharsets.UTF_8);
+        return output;
+    }
+
+    private static List<String> waitForMxBeanDeadlock(int expectedCount) throws InterruptedException {
+        ThreadMXBean mx = ManagementFactory.getThreadMXBean();
+        for (int attempt = 0; attempt < 50; attempt++) {
+            long[] ids = mx.findDeadlockedThreads();
+            if (ids != null && ids.length >= expectedCount) {
+                return resolveSortedNames(mx, ids);
+            }
+            Thread.sleep(100);
+        }
+        long[] ids = mx.findDeadlockedThreads();
+        throw new IllegalStateException(
+                "Timed out waiting for ThreadMXBean.findDeadlockedThreads() >= " + expectedCount
+                        + ", observed=" + (ids == null ? 0 : ids.length));
+    }
+
+    private static List<String> resolveSortedNames(ThreadMXBean mx, long[] ids) {
+        if (ids == null || ids.length == 0) {
+            return List.of();
+        }
+        ThreadInfo[] infos = mx.getThreadInfo(ids, false, false);
+        List<String> names = new ArrayList<>();
+        for (ThreadInfo ti : infos) {
+            if (ti != null) {
+                names.add(ti.getThreadName());
+            }
+        }
+        Collections.sort(names);
+        return names;
+    }
+
+    private static void writeMxBeanGroundTruth(
+            Path outDir,
+            String scenario,
+            List<String> deadlockedThreads,
+            List<String> monitorDeadlockedThreads
+    ) throws IOException {
+        String json = "{\n"
+                + "  \"scenario\": \"" + scenario + "\",\n"
+                + "  \"mxbean_deadlocked_threads\": " + toJsonArray(deadlockedThreads) + ",\n"
+                + "  \"mxbean_monitor_deadlocked_threads\": " + toJsonArray(monitorDeadlockedThreads) + ",\n"
+                + "  \"captured_utc\": \"" + Instant.now() + "\"\n"
+                + "}\n";
+        Files.writeString(outDir.resolve("mxbean_ground_truth.json"), json, StandardCharsets.UTF_8);
+    }
+
+    private static String toJsonArray(List<String> items) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append("\"").append(items.get(i)).append("\"");
+        }
+        sb.append("]");
+        return sb.toString();
     }
 
     private static void runBt01Deadlock(Path outDir) throws Exception {
@@ -84,8 +149,11 @@ public class FixtureGenerator {
         t1.start();
         t2.start();
         bothAcquiredFirst.await(5, TimeUnit.SECONDS);
-        Thread.sleep(300);
+        List<String> deadlocked = waitForMxBeanDeadlock(2);
+        ThreadMXBean mx = ManagementFactory.getThreadMXBean();
+        List<String> monitorDeadlocked = resolveSortedNames(mx, mx.findMonitorDeadlockedThreads());
 
+        writeMxBeanGroundTruth(outDir, "bt01_monitor_deadlock_2_threads", deadlocked, monitorDeadlocked);
         captureJstack(outDir.resolve("dump1.txt"));
         System.exit(0);
     }
@@ -243,6 +311,154 @@ public class FixtureGenerator {
         started.await(5, TimeUnit.SECONDS);
         Thread.sleep(200);
         captureJstack(outDir.resolve(fileName));
+        System.exit(0);
+    }
+
+    /**
+     * BT-05: Real HotSpot j.u.c.ReentrantLock ownable-synchronizer deadlock (juc-billing-1 <-> juc-billing-2)
+     * verified against ThreadMXBean.findDeadlockedThreads() (while findMonitorDeadlockedThreads() is empty).
+     * Also writes dump1_no_footer.txt to verify footerless ownable-synchronizer cycle reconstruction.
+     */
+    private static void runBt05ReentrantLockDeadlock(Path outDir) throws Exception {
+        ReentrantLock lock1 = new ReentrantLock();
+        ReentrantLock lock2 = new ReentrantLock();
+        CountDownLatch bothAcquiredFirst = new CountDownLatch(2);
+
+        Thread t1 = new Thread(() -> {
+            lock1.lock();
+            try {
+                bothAcquiredFirst.countDown();
+                awaitQuietly(bothAcquiredFirst);
+                lock2.lock();
+                try {
+                    System.out.println("unreachable-juc-1");
+                } finally {
+                    lock2.unlock();
+                }
+            } finally {
+                lock1.unlock();
+            }
+        }, "juc-billing-1");
+        t1.setDaemon(true);
+
+        Thread t2 = new Thread(() -> {
+            lock2.lock();
+            try {
+                bothAcquiredFirst.countDown();
+                awaitQuietly(bothAcquiredFirst);
+                lock1.lock();
+                try {
+                    System.out.println("unreachable-juc-2");
+                } finally {
+                    lock1.unlock();
+                }
+            } finally {
+                lock2.unlock();
+            }
+        }, "juc-billing-2");
+        t2.setDaemon(true);
+
+        t1.start();
+        t2.start();
+        bothAcquiredFirst.await(5, TimeUnit.SECONDS);
+        List<String> deadlocked = waitForMxBeanDeadlock(2);
+        ThreadMXBean mx = ManagementFactory.getThreadMXBean();
+        List<String> monitorDeadlocked = resolveSortedNames(mx, mx.findMonitorDeadlockedThreads());
+
+        writeMxBeanGroundTruth(outDir, "bt05_reentrant_lock_deadlock_2_threads", deadlocked, monitorDeadlocked);
+        String raw = captureJstack(outDir.resolve("dump1.txt"));
+        int footerIdx = raw.indexOf("Found one Java-level deadlock:");
+        if (footerIdx <= 0) {
+            throw new IllegalStateException("Expected JVM deadlock footer in BT-05 jstack -l output");
+        }
+        Files.writeString(outDir.resolve("dump1_no_footer.txt"), raw.substring(0, footerIdx), StandardCharsets.UTF_8);
+        System.exit(0);
+    }
+
+    /**
+     * BT-06: Real HotSpot 2+3 dual independent monitor deadlock cycles
+     * (cycle1-alpha <-> cycle1-beta AND cycle2-gamma -> cycle2-delta -> cycle2-epsilon -> cycle2-gamma)
+     * verified against ThreadMXBean.findDeadlockedThreads() (5 threads total).
+     */
+    private static void runBt06DualDeadlock2Plus3(Path outDir) throws Exception {
+        Object a1 = new Object();
+        Object a2 = new Object();
+        CountDownLatch cycle1Ready = new CountDownLatch(2);
+
+        Thread c1t1 = new Thread(() -> {
+            synchronized (a1) {
+                cycle1Ready.countDown();
+                awaitQuietly(cycle1Ready);
+                synchronized (a2) {
+                    System.out.println("unreachable-c1-1");
+                }
+            }
+        }, "cycle1-alpha");
+        c1t1.setDaemon(true);
+
+        Thread c1t2 = new Thread(() -> {
+            synchronized (a2) {
+                cycle1Ready.countDown();
+                awaitQuietly(cycle1Ready);
+                synchronized (a1) {
+                    System.out.println("unreachable-c1-2");
+                }
+            }
+        }, "cycle1-beta");
+        c1t2.setDaemon(true);
+
+        Object b1 = new Object();
+        Object b2 = new Object();
+        Object b3 = new Object();
+        CountDownLatch cycle2Ready = new CountDownLatch(3);
+
+        Thread c2t1 = new Thread(() -> {
+            synchronized (b1) {
+                cycle2Ready.countDown();
+                awaitQuietly(cycle2Ready);
+                synchronized (b2) {
+                    System.out.println("unreachable-c2-1");
+                }
+            }
+        }, "cycle2-gamma");
+        c2t1.setDaemon(true);
+
+        Thread c2t2 = new Thread(() -> {
+            synchronized (b2) {
+                cycle2Ready.countDown();
+                awaitQuietly(cycle2Ready);
+                synchronized (b3) {
+                    System.out.println("unreachable-c2-2");
+                }
+            }
+        }, "cycle2-delta");
+        c2t2.setDaemon(true);
+
+        Thread c2t3 = new Thread(() -> {
+            synchronized (b3) {
+                cycle2Ready.countDown();
+                awaitQuietly(cycle2Ready);
+                synchronized (b1) {
+                    System.out.println("unreachable-c2-3");
+                }
+            }
+        }, "cycle2-epsilon");
+        c2t3.setDaemon(true);
+
+        c1t1.start();
+        c1t2.start();
+        c2t1.start();
+        c2t2.start();
+        c2t3.start();
+        cycle1Ready.await(5, TimeUnit.SECONDS);
+        cycle2Ready.await(5, TimeUnit.SECONDS);
+
+        List<String> deadlocked = waitForMxBeanDeadlock(5);
+        ThreadMXBean mx = ManagementFactory.getThreadMXBean();
+        List<String> monitorDeadlocked = resolveSortedNames(mx, mx.findMonitorDeadlockedThreads());
+
+        writeMxBeanGroundTruth(outDir, "bt06_dual_independent_deadlock_2_plus_3", deadlocked, monitorDeadlocked);
+        captureJstack(outDir.resolve("dump1.txt"));
         System.exit(0);
     }
 
