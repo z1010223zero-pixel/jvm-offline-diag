@@ -101,3 +101,15 @@
 - **[#2](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/2) · VERIFIED（限定增强）**：LockAnalyzer:150–165,286–310 将 ownable synchronizer 环约束到明确所有者、对象及获取证据；LockAnalyzerTest:234–345 无主、无环、有限时等待和仅诊断 blocker 负例通过；348–375 对 BT05 HotSpot17 夹具先得 JVM 确证，去 footer 后仍恰得一个独占锁环。9 项 LockAnalyzerTest 全过，原覆盖范围增强闭环，已补评并关闭。不泛化至所有自定义同步器或永久挂死判定。
 
 本轮除独立审计更新外，#2 已补证据结案，#1/#5 补证据保持 OPEN。真实 JDK21 输入及 Coding Agent 端到端未测，诊断契约暂不冻结。
+
+## 审核记录 006 · 2026-12-28 20:12（UTC+8）
+
+审核对象：[main@9fd7e91](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/9fd7e91ae3993f9e06824583fa55e209af755ce7)，完整 SHA `9fd7e91ae3993f9e06824583fa55e209af755ce7`；独立模型 GPT-6.2 Astra Ultra。相对前轮向前 1、落后 0，14 文件；基础保护与审计链核实。[精确 CI 52281191130/job 161681628460](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52281191130/job/161681628460) 原始日志：Temurin17.0.21+2、40/40，10 份实际 CLI JSON 结构验证，1200B 限额实出 1182B、超限拒判 754B、BT05 5813B、BT06 8939B，固定 TDA 3.2 对照通过。11 份实际被调用的独立输入均 OpenJDK17 捕获格式；未验证 JDK21 输入/运行矩阵或真实 Agent，未本地重跑。
+
+- **DOT-001/003/004/006 · VERIFIED（原范围）**：原结构语义、实际出口预算、唯一证据归属、机器拒判仍过；#3/#4 维持关闭。#2 限定 JUC 增强维持关闭，BT05 CLI 补测通过。
+- **DOT-005 · VERIFIED（公开合成回归范围）**，关联 [#1](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/1)：全量报告 23 个标记均有关闭脱敏正对照，开启后全部消失；1400B 紧凑报告另对 3 个保留头部标记完成双向验证。本轮未发现具体剩余泄漏路径，原验收闭合，补验证评论并关闭；不声称所有真实输入或任意组合绝对安全。
+- **DOT-002 · P1 · REOPENED**，关联 [#5](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/5)：无显式身份时已区分推断与确定来源，重复 resident tid/nid 和 worker 三元组拒绝；但 JstackParser:142–146 仅读取首条身份声明，未完整区分采集批次与实例；ComparabilityChecker:140–162,209–213 据此可能判 EXPLICIT。按类型收齐身份，冲突/缺证据时保守拒判或仅推断；验证两种顺序、重复冲突与同批次不同 JVM 的合成负例，自证来源不能替代真实身份采集。源码路径推演，无实机跨 JVM 误诊观察。#5 继续 OPEN，已补证据。
+- **DOT-007 · VERIFIED（双环夹具与 CLI）**：LockAnalyzerTest:390–409 已钉 BT06 独立两段范围 165–188/190–215 及成员，精确 CI 新增 BT06 实际 CLI JSON 验证。JDK21 实时采集与独立 oracle 仍未测，不扩大到该范围。
+- **DOT-008 · P2 · OPEN（契约兼容性）**：`schemas/jstack-report-v1.json` 的 comparability 新增 required 字段 identity_provenance，前后均禁止 additionalProperties，schema $id 与 schema_version 1.0.0 未变。独立对前后固定 schema 的 required/允许字段结构交叉校验：旧对象→旧、新→新均通过；旧→新缺字段，新→旧多字段，双向不兼容。未运行实际旧版消费者。建议明确版本升级或兼容/迁移策略，以新旧 fixture 交叉验证，不无声改变同版契约。
+
+本轮仅更新独立审计与既有 #1/#5，#1–4 均 closed、#5 open。诊断契约仍待身份语义及版本兼容验收。
