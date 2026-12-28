@@ -1,6 +1,6 @@
 # External Review Tracker (Audit Alignment)
 
-This tracker records every review finding raised prior to and during implementation, the exact contract/code resolution, reproducible verification commands, untested limitations, and current status.
+This tracker records every review finding raised prior to and during implementation, the exact contract/code resolution, fix commit SHA, reproducible verification commands, CI run evidence, untested limitations, and current status.
 
 > **Status Policy**: Developers may only advance items to `SPEC_UPDATED` or `READY_FOR_REVIEW`. Only independent audit marks items `VERIFIED` or `REOPENED`.
 
@@ -16,11 +16,15 @@ This tracker records every review finding raised prior to and during implementat
 
 ## 2. Independent Audit Findings (`DOT-001` .. `DOT-003`)
 
-| ID | Severity | Requirement Summary | Implementation Files & Tests | Verification Commands & Result | Untested Limitations | Status |
+- **Audited baseline SHA**: `5569554b6b0a70c668f8186e2b0b4e5499be3584` (Audit 001) & `5ac43b79e71abcf9f8ed9c07deeec33ada3652d5` (Audit 002)
+- **Primary Phase 1 fix SHA**: `431d4190800e502d63c0ee7f6ed8177e658197c4` (GitHub Actions CI run `#52247277155`: `completed success`, 33s)
+- **Follow-up CLI hardening & skill alignment**: current HEAD (adds `MainCliTest` defensive CLI option checks, negative CLI schema checks in CI, and updated `skill/SKILL.md`)
+
+| ID | Severity | Requirement Summary | Fix SHA & Implementation Files | Verification Commands & Result | Untested Limitations | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **DOT-001** | P1 | Post-prune semantic validation enforcing evidence closure, `key == evidence_id`, valid `source_file_id`, `1 <= start <= end <= line_count`, and rejecting T1/T2 negative cases. | `SemanticValidator.java`, `JstackAnalyzer.java`, `SemanticValidatorTest.java` | `mvn test` (`SemanticValidatorTest`: 4/4 passed; T1 empty/dangling deadlock + all 4 T2 single-variable mutations rejected); `scripts/validate_schema.py` passed on all 5 CLI outputs. | None for Phase 1 `jstack` contract. | `READY_FOR_REVIEW` |
-| **DOT-002** | P1 | Explicit timestamp ordering & duplicate-file dedup; reject cross-dump signals when same-JVM / independent sampling cannot be proven while keeping single-dump verified deadlock; healthy worker completing real tasks between captures must not be flagged as hung. | `ComparabilityChecker.java`, `LockAnalyzer.java`, `ThreadPoolAnalyzer.java`, `ComparabilityAndDedupTest.java`, `BlindTestSuiteTest.java`, `FixtureGenerator.java`, `schemas/jstack-report-v1.json` | `mvn test` (`ComparabilityAndDedupTest`: 4/4 passed; `BlindTestSuiteTest`: 4/4 passed; BT-02 `ground_truth.json` proves `completed_tasks`: `8 -> 20 -> 36` between captures). | Phase 1 covers HotSpot JDK 17/21 platform threads only (no virtual-thread lock detection). | `READY_FOR_REVIEW` |
-| **DOT-003** | P2 | Consistent refusal/signal/budget semantics (T3/T4/T6 rejected); compact `BUDGET_EXCEEDED` mode asserting final UTF-8 byte ceiling `<= max_bytes` with closed evidence. | `BudgetPruner.java`, `SemanticValidator.java`, `BudgetPrunerTest.java`, `SemanticValidatorTest.java` | `mvn test` (`BudgetPrunerTest`: 2/2 passed; `bt01_budget.json` verified at `1159 <= 1200` UTF-8 bytes and passed `Draft202012Validator`). | None for Phase 1 `jstack` budget enforcement. | `READY_FOR_REVIEW` |
+| **DOT-001** | P1 | Post-prune semantic validation enforcing evidence closure, `key == evidence_id`, valid `source_file_id`, `1 <= start <= end <= line_count`, and rejecting T1/T2 negative cases. | `431d419080` (`SemanticValidator.java`, `JstackAnalyzer.java`, `SemanticValidatorTest.java`) | `mvn test` (`SemanticValidatorTest`: 4/4 passed; T1 empty/dangling deadlock + all 4 T2 single-variable mutations rejected); `scripts/validate_schema.py` passed on all CLI outputs; CI `#52247277155` green. | None for Phase 1 `jstack` contract. | `READY_FOR_REVIEW` |
+| **DOT-002** | P1 | Explicit timestamp ordering & duplicate-file dedup; reject cross-dump signals when same-JVM / independent sampling cannot be proven while keeping single-dump verified deadlock; healthy worker completing real tasks between captures must not be flagged as hung. | `431d419080` (`ComparabilityChecker.java`, `LockAnalyzer.java`, `ThreadPoolAnalyzer.java`, `ComparabilityAndDedupTest.java`, `BlindTestSuiteTest.java`, `FixtureGenerator.java`, `schemas/jstack-report-v1.json`) + `MainCliTest.java` | `mvn test` (`ComparabilityAndDedupTest`: 4/4 passed; `BlindTestSuiteTest`: 4/4 passed; `MainCliTest`: 4/4 passed; BT-02 `ground_truth.json` proves `completed_tasks`: `8 -> 20 -> 36` between captures); CI `#52247277155` green. | Phase 1 covers HotSpot JDK 17/21 platform threads only (no virtual-thread lock detection). | `READY_FOR_REVIEW` |
+| **DOT-003** | P2 | Consistent refusal/signal/budget semantics (T3/T4/T6 rejected); compact `BUDGET_EXCEEDED` mode asserting final UTF-8 byte ceiling `<= max_bytes` with closed evidence. | `431d419080` (`BudgetPruner.java`, `SemanticValidator.java`, `BudgetPrunerTest.java`, `SemanticValidatorTest.java`) | `mvn test` (`BudgetPrunerTest`: 2/2 passed; `bt01_budget.json` verified at `1159 <= 1200` UTF-8 bytes and passed `Draft202012Validator`); CI `#52247277155` green. | None for Phase 1 `jstack` budget enforcement. | `READY_FOR_REVIEW` |
 
 ## 3. Phase 1 Mandatory Blind Test Gate (`BT-01` .. `BT-04`)
 

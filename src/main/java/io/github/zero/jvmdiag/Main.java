@@ -7,6 +7,7 @@ import io.github.zero.jvmdiag.jstack.JstackAnalyzer;
 import io.github.zero.jvmdiag.jstack.JstackParser;
 import io.github.zero.jvmdiag.model.JstackReport;
 
+import java.io.PrintStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,17 +18,33 @@ import java.util.List;
  */
 public final class Main {
 
+    private static final String USAGE =
+            "Usage: jvm-diag jstack <dump1.txt> [dump2.txt ...] "
+                    + "[--max-bytes N] [--max-window-minutes M] [--max-file-bytes B] [--max-lines L] "
+                    + "[--redact | --no-redact]";
+
     public static void main(String[] args) {
-        int rc = run(args);
+        int rc = run(args, System.out, System.err);
         if (rc != 0) {
             System.exit(rc);
         }
     }
 
     public static int run(String[] args) {
+        return run(args, System.out, System.err);
+    }
+
+    public static int run(String[] args, PrintStream out, PrintStream err) {
+        if (args == null || args.length == 0) {
+            err.println(USAGE);
+            return 2;
+        }
+        if ("--help".equals(args[0]) || "-h".equals(args[0])) {
+            out.println(USAGE);
+            return 0;
+        }
         if (args.length < 2 || !"jstack".equals(args[0])) {
-            System.err.println("Usage: jvm-diag jstack <dump1.txt> [dump2.txt ...] "
-                    + "[--max-bytes N] [--max-window-minutes M] [--max-file-bytes B] [--no-redact]");
+            err.println(USAGE);
             return 2;
         }
 
@@ -38,27 +55,36 @@ public final class Main {
         int maxLines = JstackParser.DEFAULT_MAX_LINES;
         List<Path> files = new ArrayList<>();
 
-        for (int i = 1; i < args.length; i++) {
-            String arg = args[i];
-            switch (arg) {
-                case "--no-redact" -> redact = false;
-                case "--redact" -> redact = true;
-                case "--max-bytes" -> maxBytes = Integer.parseInt(args[++i]);
-                case "--max-window-minutes" -> maxWindowMinutes = Integer.parseInt(args[++i]);
-                case "--max-file-bytes" -> maxFileBytes = Long.parseLong(args[++i]);
-                case "--max-lines" -> maxLines = Integer.parseInt(args[++i]);
-                default -> {
-                    if (arg.startsWith("--")) {
-                        System.err.println("Unknown option: " + arg);
-                        return 2;
+        try {
+            for (int i = 1; i < args.length; i++) {
+                String arg = args[i];
+                switch (arg) {
+                    case "--help", "-h" -> {
+                        out.println(USAGE);
+                        return 0;
                     }
-                    files.add(Path.of(arg));
+                    case "--no-redact" -> redact = false;
+                    case "--redact" -> redact = true;
+                    case "--max-bytes" -> maxBytes = parsePositiveInt(arg, requireValue(args, ++i, arg));
+                    case "--max-window-minutes" -> maxWindowMinutes = parsePositiveInt(arg, requireValue(args, ++i, arg));
+                    case "--max-file-bytes" -> maxFileBytes = parsePositiveLong(arg, requireValue(args, ++i, arg));
+                    case "--max-lines" -> maxLines = parsePositiveInt(arg, requireValue(args, ++i, arg));
+                    default -> {
+                        if (arg.startsWith("-")) {
+                            err.println("Unknown option: " + arg);
+                            return 2;
+                        }
+                        files.add(Path.of(arg));
+                    }
                 }
             }
+        } catch (IllegalArgumentException e) {
+            err.println("Argument error: " + e.getMessage());
+            return 2;
         }
 
         if (files.isEmpty()) {
-            System.err.println("Error: at least one jstack dump file must be provided.");
+            err.println("Error: at least one jstack dump file must be provided.");
             return 2;
         }
 
@@ -69,11 +95,42 @@ public final class Main {
                     files,
                     new JstackAnalyzer.Options(redact, maxBytes, maxWindowMinutes, maxFileBytes, maxLines)
             );
-            System.out.println(mapper.writeValueAsString(report));
+            out.println(mapper.writeValueAsString(report));
             return 0;
         } catch (Exception e) {
-            System.err.println("Error: " + e.getMessage());
+            err.println("Error: " + e.getMessage());
             return 1;
+        }
+    }
+
+    private static String requireValue(String[] args, int index, String option) {
+        if (index >= args.length) {
+            throw new IllegalArgumentException("Missing value for " + option);
+        }
+        return args[index];
+    }
+
+    private static int parsePositiveInt(String option, String raw) {
+        try {
+            int val = Integer.parseInt(raw);
+            if (val <= 0) {
+                throw new IllegalArgumentException(option + " must be > 0, got: " + raw);
+            }
+            return val;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid integer for " + option + ": " + raw);
+        }
+    }
+
+    private static long parsePositiveLong(String option, String raw) {
+        try {
+            long val = Long.parseLong(raw);
+            if (val <= 0) {
+                throw new IllegalArgumentException(option + " must be > 0, got: " + raw);
+            }
+            return val;
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid integer for " + option + ": " + raw);
         }
     }
 }
