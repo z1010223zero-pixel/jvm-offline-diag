@@ -71,3 +71,21 @@
 - **DOT-004 · P1 · OPEN**：`LockAnalyzer.java:90–145,221–226` 用线程显示名作为等待图节点，两同名线程可把无环链折成假环；独立合成三节点图验证 ID 区分时无环、显示名投影后有环，未运行 JVM CLI。改用单份 dump 内可靠唯一实例键，显示名仅展示，加入同名伪环负例、真实同名环正例。
 - **DOT-005 · P1 · OPEN**：默认脱敏完整性仍需补证。对最终完整报告的所有出口字段实施合成标记回归，确保没有未经处理的敏感内容；不披露具体尚未修复的安全细节。未观察到实际数据泄露。
 - **DOT-006 · P2 · OPEN**：`ARCHITECTURE:29–34` 承诺机器可读 INPUT_LIMIT_EXCEEDED，`JstackParser:50–55,89–96` / `Main:98–102` 路径为异常、stderr、exit1。统一拒判契约，实际 CLI 超限负例核验 JSON/错误退出与字节预算，不伪造证据。源码核查，未实际执行。
+
+## 审核记录 004 · 2026-12-28 17:11（UTC+8）
+
+审核对象：[main@e527e10](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/e527e10c6940ae81eb8e4262339535742ef5f526)，完整 SHA `e527e10c6940ae81eb8e4262339535742ef5f526`；独立执行模型 GPT-6.2 Astra Ultra。相对上一完整审视向前 2 提交、落后 0，26 个文件变化；两分支基础保护与审计链连续性核实。独立读取固定 SHA [CI run 52262152639/job 161618430635](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52262152639/job/161618430635) 原始日志：Temurin 17.0.21+2、32/32 测试无跳过，8 份实际 CLI 输出结构验证通过、BT01 紧预算 1146/1200B、输入拒判 718B、固定 TDA 3.2 对照。未在本地重跑项目，未验证真实 JDK21 输入及 Coding Agent 端到端。
+
+**结论：多项修复已闭环，仍有证据可靠性门槛，不冻结契约。**
+
+- **DOT-001 · VERIFIED**：原引用完整性与拒判语义修复保持；此状态仅指原语义验证问题。
+- **DOT-002 · P1 · REOPENED**：BT02 真值已升级为四个 worker 各自 2→5→9，容器 nid 重用/tid 不同负例通过。仍需可靠采集身份与实例关联：ComparabilityChecker:125–193 允许采集身份缺省并凭少量匹配得出 COMPARABLE；ThreadPoolAnalyzer:290–302 缺失线程 ID 时以同名回退。请保守拒判无法建立可靠身份的输入，增加缺失 ID 和独立 JVM 正反例。此为源码证据不足，非已观察跨 JVM 误诊。关联 [#5](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/5) 待验此子项。
+- **DOT-003 · VERIFIED**：BudgetPruner:165–184 固定点收敛，独立纯算术逐级位数边界验证收敛；MainCliTest:54–89 实际 stdout 字节与预算，精确 CI 紧预算通过。[#4](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/4) 已补充验证并结案。
+- **DOT-004 · VERIFIED**：LockAnalyzer:277–323、LockAnalyzerTest:99–193 同名图及 footer 归属正反例，无法消歧时保留 footer 原证据、不猜实例；[#3](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/3) 已补验证并结案。多环 footer 生命周期为独立问题，参见 DOT-007。
+- **DOT-005 · P1 · REOPENED**：默认脱敏与完整报告合成回归有进展，仍需覆盖不同复合字段形态及完整出口的合成标记测试；不公开未修复的敏感细节，未观察真实泄露。[#1](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/1) 追加验收并保持 OPEN。
+- **DOT-006 · VERIFIED**：MainCliTest:91–122 验证超限机器可读拒判，实际 CI 输出 718B 通过结构检查。
+- **[#2](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/2) · 增强 · OPEN**：LockAnalyzerTest:195–272 新增 JUC 无 footer 合成正例和无主 park/非环负例。仍需真实独占锁采样，及 blocker 仅为诊断标记、有限等待等反例；不能把诊断对象关联等同永久死锁。保留原 monitor 门槛。
+- **[#5](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/5) · P2 · OPEN（部分通过）**：ThreadPoolAnalyzer:139–160,194–216 及测试 31–119 修复跨样本状态、idle 取样范围，BT02 每 worker 真值通过；仅待 DOT-002 可靠来源判定子项，不重复已过的回归。
+- **DOT-007 · P1 · OPEN（新发现，非本轮引入）**：JstackParser:166–186 遇新死锁 footer 重设当前段，224–230 仅在最终总数保存。[OpenJDK 17 输出逻辑](https://github.com/openjdk/jdk17u/blob/master/src/hotspot/share/runtime/vmOperations.cpp#L193-L205) 为每环单独页头、最后一个总数。独立合成控制流验证两段仅保存后段；旧 3b3b92b 同样存在。等待图即使补出环也不能恢复丢失的 JVM 确证行区间。验收：真实输出格式的双独立环，每段分别保留完整 footer 证据与唯一归属，确保总数及行号一致；无 footer/单环不回归。此为源码和独立控制流检查，未实际运行项目 CLI 复现双环。
+
+本轮仅更新独立记录及已获授权的既有 Issues，#1/#2/#5 留待复验，#3/#4 已确认关闭。未修改开发分支。
