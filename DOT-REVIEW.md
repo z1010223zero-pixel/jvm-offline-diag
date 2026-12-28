@@ -174,3 +174,13 @@ JDK21 冒烟门槛实质推进；全量真值和 live Skill 未通过，Phase 2/
 - **真实 Coding Agent · PENDING**：真实 provider 项目级 Skill 发现、实际 CLI 调用、独立盲测及证据引用仍待授权验收；不能据以自动进入 Phase2 或发布。
 
 本轮仅更新独立审计文档，未改开发分支和 Issue。
+
+## 审核记录 013 · 2026-12-29 03:10（UTC+8）
+
+审核对象：[main@ba5da49](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/ba5da49df0d271f8baa5227fa23d674f3e9d03a5)，完整 SHA `ba5da49df0d271f8baa5227fa23d674f3e9d03a5`；独立模型 GPT-6.2 Astra Ultra。向前1、落后0，3 文件（CI、tracker、roadmap），生产代码与 verifier 未变；基础保护及审计链核实。[精确 CI 52358805924/JDK17 job161945108359](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52358805924/job/161945108359) / [JDK21 job161945109149](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52358805924/job/161945109149) 各45/45，零失败/跳过；JDK17 9 输入、12/12 负例，JDK21 11次采集+1派生输入、7 CLI、18/18 负例，v1.1 schema 与固定 TDA 验证保持通过。
+
+- **JDK21 合成验证证据归档 · VERIFIED（上传与元数据范围）**：ci.yml:95–117 在 schema/独立 oracle 成功后，仅暂存7份已验证报告、4份合成独立 ground truth、1份12输入 SHA-256 清单，不复制原 dump。原始 CI 上传日志确认12文件、artifact ID 18074844360、15025 B，API 对应同一 run，digest `sha256:d87ba8b8710ce13b7d6ebaca873e0fb48b4d5e71f375218ff85168318b450cec`，14日保留、未过期。未下载/解包或独立复算原 dump，不把清单当作原始采集数据；合成数据范围不能泛化成任意真实生产日志的公开安全保证。
+- DOT001–010 原限定范围 VERIFIED，#1–5 closed，无新增具体 P1/P2。
+- **实际 Coding Agent · PENDING**：真实 Skill 发现、调用、独立盲测及引用仍需授权验证。Phase2 维持此门槛，未发布。
+
+仅更新独立审计文档。
