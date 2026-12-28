@@ -43,3 +43,10 @@ jobs:
           java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt02_idle_pool/dump1.txt fixtures/jstack/bt02_idle_pool/dump1.txt > /tmp/diag-out/neg_duplicate.json
           java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt02_idle_pool/dump3.txt fixtures/jstack/bt02_idle_pool/dump1.txt > /tmp/diag-out/neg_out_of_order.json
           python3 scripts/validate_schema.py schemas/jstack-report-v1.json /tmp/diag-out/*.json
+
+      - name: Run pinned TDA 3.2 baseline comparison on BT-01..BT-04
+        run: |
+          CP="target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)"
+          curl -fsSL -o /tmp/tda-3.2.jar https://github.com/irockel/tda/releases/download/3.2/tda-3.2.jar
+          echo "3363988aaa54f526fff88ccef30dc520d98e02bc2a58c2381d0e1a45d4f21e1a  /tmp/tda-3.2.jar" | sha256sum -c -
+          python3 scripts/compare_tda32.py --tda-jar /tmp/tda-3.2.jar --classpath "$CP" --out-json /tmp/tda32-comparison.json
