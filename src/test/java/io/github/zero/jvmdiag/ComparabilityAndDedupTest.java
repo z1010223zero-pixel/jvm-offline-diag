@@ -529,4 +529,83 @@ class ComparabilityAndDedupTest {
         assertTrue(repB.comparability().checks().stream()
                 .anyMatch(c -> "CAPTURE_SESSION_IDENTITY".equals(c.check()) && !c.passed()));
     }
+
+    @Test
+    void longPreThreadHeaderCollectsAllDeclarationsBeyondLine20(@TempDir Path tempDir) throws Exception {
+        StringBuilder padding = new StringBuilder();
+        for (int i = 1; i <= 24; i++) {
+            padding.append("# metadata-note-").append(i).append("=ok\n");
+        }
+        String body = """
+                2026-12-28 05:30:00
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
+
+                "Reference Handler" #2 daemon prio=10 os_prio=0 tid=0x00007f1100022000 nid=0x10 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+                \tat java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+
+                "Finalizer" #3 daemon prio=8 os_prio=0 tid=0x00007f1100024000 nid=0x11 in Object.wait()
+                   java.lang.Thread.State: WAITING (on object monitor)
+                \tat java.lang.Object.wait(Native Method)
+
+                "Signal Dispatcher" #4 daemon prio=9 os_prio=0 tid=0x00007f1100026000 nid=0x12 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+
+                "sync-worker-1" #12 prio=5 os_prio=0 tid=0x00007f1100099000 nid=0x20 waiting on condition
+                   java.lang.Thread.State: TIMED_WAITING (sleeping)
+                \tat java.lang.Thread.sleep(Native Method)
+                \tat com.example.SyncJob.run(SyncJob.java:42)
+                """;
+
+        // Case A: duplicate IDENTICAL # jvm_instance_id on line 1 and line 26 (beyond old 20-line cutoff) -> COMPARABLE + EXPLICIT
+        Path same1 = tempDir.resolve("long_same_1.txt");
+        Path same2 = tempDir.resolve("long_same_2.txt");
+        Files.writeString(same1,
+                "# jvm_instance_id=svc-alpha:pid-42\n" + padding + "# jvm_instance_id=svc-alpha:pid-42\n" + body,
+                StandardCharsets.UTF_8);
+        Files.writeString(same2,
+                "# jvm_instance_id=svc-alpha:pid-42\n" + padding + "# jvm_instance_id=svc-alpha:pid-42\n"
+                        + body.replace("05:30:00", "05:30:10"),
+                StandardCharsets.UTF_8);
+
+        JstackReport sameReport = analyzer.analyze(List.of(same1, same2), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(sameReport, 12_288).isEmpty());
+        assertEquals("COMPARABLE", sameReport.comparability().status());
+        assertEquals("EXPLICIT_CAPTURE_IDENTITY", sameReport.comparability().identityProvenance());
+        assertEquals(1, sameReport.signals().size());
+
+        // Case B: CONFLICTING # jvm_instance_id on line 26 -> must NOT be ignored; rejected as INCOMPARABLE / UNVERIFIED
+        Path confJvm1 = tempDir.resolve("long_conf_jvm_1.txt");
+        Path confJvm2 = tempDir.resolve("long_conf_jvm_2.txt");
+        Files.writeString(confJvm1,
+                "# jvm_instance_id=svc-alpha:pid-42\n" + padding + "# jvm_instance_id=svc-beta:pid-99\n" + body,
+                StandardCharsets.UTF_8);
+        Files.writeString(confJvm2,
+                "# jvm_instance_id=svc-alpha:pid-42\n" + body.replace("05:30:00", "05:30:10"),
+                StandardCharsets.UTF_8);
+
+        JstackReport confJvmReport = analyzer.analyze(List.of(confJvm1, confJvm2), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(confJvmReport, 12_288).isEmpty());
+        assertEquals("INCOMPARABLE", confJvmReport.comparability().status());
+        assertEquals("UNVERIFIED", confJvmReport.comparability().identityProvenance());
+        assertTrue(confJvmReport.comparability().checks().stream()
+                .anyMatch(c -> "CAPTURE_SESSION_IDENTITY".equals(c.check()) && !c.passed()));
+
+        // Case C: CONFLICTING # capture_session on line 26 -> rejected as INCOMPARABLE / UNVERIFIED
+        Path confSess1 = tempDir.resolve("long_conf_sess_1.txt");
+        Path confSess2 = tempDir.resolve("long_conf_sess_2.txt");
+        Files.writeString(confSess1,
+                "# capture_session=batch-1\n# jvm_instance_id=svc-alpha:pid-42\n" + padding + "# capture_session=batch-2\n" + body,
+                StandardCharsets.UTF_8);
+        Files.writeString(confSess2,
+                "# capture_session=batch-1\n# jvm_instance_id=svc-alpha:pid-42\n" + body.replace("05:30:00", "05:30:10"),
+                StandardCharsets.UTF_8);
+
+        JstackReport confSessReport = analyzer.analyze(List.of(confSess1, confSess2), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(confSessReport, 12_288).isEmpty());
+        assertEquals("INCOMPARABLE", confSessReport.comparability().status());
+        assertEquals("UNVERIFIED", confSessReport.comparability().identityProvenance());
+        assertTrue(confSessReport.comparability().checks().stream()
+                .anyMatch(c -> "CAPTURE_SESSION_IDENTITY".equals(c.check()) && !c.passed()));
+    }
 }

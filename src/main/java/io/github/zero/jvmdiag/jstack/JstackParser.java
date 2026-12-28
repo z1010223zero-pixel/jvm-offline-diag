@@ -143,7 +143,7 @@ public final class JstackParser {
                             "File " + sourceFileId + " line count exceeds limit " + maxLines);
                 }
 
-                if (!seenThreadBody && lineNo <= 20) {
+                if (!seenThreadBody) {
                     String trimmedHeader = line.trim();
                     Matcher jm = JVM_INSTANCE_HEADER.matcher(trimmedHeader);
                     if (jm.matches()) {
@@ -155,22 +155,22 @@ public final class JstackParser {
                         captureSessionIds.add(cm.group(1));
                         continue;
                     }
-                }
-                if (dumpTimestampRaw == null && !seenThreadBody && lineNo <= 20) {
-                    Matcher tsM = TIMESTAMP_LINE.matcher(line.trim());
-                    if (tsM.matches()) {
-                        dumpTimestampRaw = tsM.group(1);
-                        try {
-                            dumpTimestamp = LocalDateTime.parse(dumpTimestampRaw, TS_FORMAT);
-                        } catch (DateTimeParseException e) {
-                            warnings.add(sourceFileId + ": unparseable timestamp '" + dumpTimestampRaw + "'");
+                    if (dumpTimestampRaw == null) {
+                        Matcher tsM = TIMESTAMP_LINE.matcher(trimmedHeader);
+                        if (tsM.matches()) {
+                            dumpTimestampRaw = tsM.group(1);
+                            try {
+                                dumpTimestamp = LocalDateTime.parse(dumpTimestampRaw, TS_FORMAT);
+                            } catch (DateTimeParseException e) {
+                                warnings.add(sourceFileId + ": unparseable timestamp '" + dumpTimestampRaw + "'");
+                            }
+                            continue;
                         }
+                    }
+                    if (jvmHeader == null && line.startsWith("Full thread dump ")) {
+                        jvmHeader = trimmedHeader;
                         continue;
                     }
-                }
-                if (jvmHeader == null && !seenThreadBody && lineNo <= 24 && line.startsWith("Full thread dump ")) {
-                    jvmHeader = line.trim();
-                    continue;
                 }
 
                 if (line.startsWith("Found one Java-level deadlock:")
