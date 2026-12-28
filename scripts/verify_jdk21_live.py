@@ -1,31 +1,427 @@
 #!/usr/bin/env python3
-"""Verify live HotSpot platform-thread jstack -l raw dumps and CLI outputs (BT-01..BT-04) for a target JDK major version."""
+"""Verify live HotSpot platform-thread jstack -l raw dumps, ground truth, and CLI outputs (BT-01..BT-04)."""
 
 import argparse
+import copy
+import hashlib
 import json
 import sys
 from pathlib import Path
+from typing import Any
+
+EXPECTED_BT01_THREADS = {"billing-worker-1", "billing-worker-2"}
+EXPECTED_BT02_WORKERS = {
+    "contract-parse-1",
+    "contract-parse-2",
+    "contract-parse-3",
+    "contract-parse-4",
+}
+EXPECTED_BT03_THREADS = {"invoice-sync-1", "invoice-sync-2"}
+EXPECTED_COMPARABLE_CHECKS = {
+    "UNIQUE_INDEPENDENT_SAMPLES",
+    "JVM_HEADER_MATCH",
+    "TIMESTAMP_MONOTONIC",
+    "TIME_WINDOW_WITHIN_LIMIT",
+    "RESIDENT_THREAD_CONTINUITY",
+}
 
 
-def load_json(path: Path) -> dict:
+def load_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def check_raw_header(dump_path: Path, expected_major: str, errors: list[str]) -> None:
-    if not dump_path.exists():
-        errors.append(f"Missing raw dump file: {dump_path}")
-        return
-    expected_prefix = f"({expected_major}."
-    for line in dump_path.read_text(encoding="utf-8", errors="replace").splitlines()[:25]:
+def inspect_raw_dump(dump_path: Path) -> dict[str, Any]:
+    raw_bytes = dump_path.read_bytes()
+    text = raw_bytes.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    header = None
+    for line in lines[:25]:
         if line.startswith("Full thread dump "):
-            if expected_prefix not in line:
-                errors.append(f"{dump_path}: expected JDK {expected_major} header containing {expected_prefix!r}, got {line!r}")
-            return
-    errors.append(f"{dump_path}: missing 'Full thread dump ' header in first 25 lines")
+            header = line
+            break
+    return {
+        "header": header,
+        "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+        "byte_size": len(raw_bytes),
+        "line_count": len(lines),
+    }
+
+
+def check_evidence_refs(
+    report: dict[str, Any],
+    evidence_ids: list[str],
+    context: str,
+    errors: list[str],
+) -> list[dict[str, Any]]:
+    evidence_map = report.get("evidence", {})
+    inputs_by_id = {inp["source_file_id"]: inp for inp in report.get("inputs", [])}
+    resolved: list[dict[str, Any]] = []
+    if not evidence_ids:
+        errors.append(f"{context}: evidence_ids must be non-empty")
+        return resolved
+    for eid in evidence_ids:
+        ev = evidence_map.get(eid)
+        if not isinstance(ev, dict):
+            errors.append(f"{context}: missing evidence entry for {eid!r}")
+            continue
+        if ev.get("evidence_id") != eid:
+            errors.append(f"{context}: evidence key/id mismatch ({eid!r} vs {ev.get('evidence_id')!r})")
+        sfid = ev.get("source_file_id")
+        if sfid not in inputs_by_id:
+            errors.append(f"{context}: evidence {eid!r} references unknown source_file_id {sfid!r}")
+        else:
+            line_count = inputs_by_id[sfid].get("line_count", 0)
+            rng = ev.get("raw_line_range")
+            if (
+                not isinstance(rng, list)
+                or len(rng) != 2
+                or not all(isinstance(x, int) for x in rng)
+                or not (1 <= rng[0] <= rng[1] <= line_count)
+            ):
+                errors.append(
+                    f"{context}: evidence {eid!r} has invalid raw_line_range {rng!r} for line_count={line_count}"
+                )
+        resolved.append(ev)
+    return resolved
+
+
+def verify_all(
+    raw_meta_by_case: dict[str, list[dict[str, Any]]],
+    reports: dict[str, dict[str, Any]],
+    bt02_ground_truth: dict[str, Any] | None,
+    expected_major: str,
+) -> list[str]:
+    errors: list[str] = []
+
+    expected_counts = {"bt01": 1, "bt02": 3, "bt03": 3, "bt04": 2}
+    expected_prefix = f"({expected_major}."
+    total_raw = sum(len(v) for v in raw_meta_by_case.values())
+    if total_raw != 9:
+        errors.append(f"Expected 9 raw BT-01..BT-04 dump files, found {total_raw}")
+
+    # 1. Raw HotSpot JDK version headers + exact SHA-256/byte_size/line_count binding to report.inputs
+    for name, exp_cnt in expected_counts.items():
+        metas = raw_meta_by_case.get(name, [])
+        if len(metas) != exp_cnt:
+            errors.append(f"{name}: expected {exp_cnt} raw dump files, found {len(metas)}")
+        for idx, m in enumerate(metas, start=1):
+            header = m.get("header")
+            if not header:
+                errors.append(f"{name} raw#{idx}: missing 'Full thread dump ' header in first 25 lines")
+            elif expected_prefix not in header:
+                errors.append(
+                    f"{name} raw#{idx}: expected JDK {expected_major} header containing {expected_prefix!r}, got {header!r}"
+                )
+
+        rep = reports.get(name)
+        if rep is None:
+            errors.append(f"Missing report for {name}")
+            continue
+        if rep.get("schema_version") != "1.1.0":
+            errors.append(f"{name}: expected schema_version '1.1.0', got {rep.get('schema_version')!r}")
+        if rep.get("redacted") is not True:
+            errors.append(f"{name}: expected redacted=True, got {rep.get('redacted')!r}")
+        rep_inputs = rep.get("inputs", [])
+        if len(rep_inputs) != exp_cnt:
+            errors.append(f"{name}: expected {exp_cnt} report inputs, got {len(rep_inputs)}")
+        elif len(metas) == exp_cnt:
+            for idx, (inp, meta) in enumerate(zip(rep_inputs, metas), start=1):
+                if inp.get("file_hash_sha256") != meta.get("sha256"):
+                    errors.append(
+                        f"{name}.inputs[{idx-1}]: sha256 mismatch ({inp.get('file_hash_sha256')} != {meta.get('sha256')})"
+                    )
+                if inp.get("byte_size") != meta.get("byte_size"):
+                    errors.append(
+                        f"{name}.inputs[{idx-1}]: byte_size mismatch ({inp.get('byte_size')} != {meta.get('byte_size')})"
+                    )
+                if inp.get("line_count") != meta.get("line_count"):
+                    errors.append(
+                        f"{name}.inputs[{idx-1}]: line_count mismatch ({inp.get('line_count')} != {meta.get('line_count')})"
+                    )
+
+    # 2. BT-01: Single-dump real monitor deadlock with exact members and evidence attribution
+    if "bt01" in reports:
+        r = reports["bt01"]
+        if r["comparability"]["status"] != "SINGLE_DUMP":
+            errors.append(f"bt01: expected SINGLE_DUMP, got {r['comparability']['status']!r}")
+        if r["comparability"].get("identity_provenance") != "SINGLE_DUMP":
+            errors.append(
+                f"bt01: expected SINGLE_DUMP provenance, got {r['comparability'].get('identity_provenance')!r}"
+            )
+        if r.get("signals"):
+            errors.append(f"bt01: expected empty signals, got {r['signals']}")
+        if r.get("refusals"):
+            errors.append(f"bt01: expected empty refusals, got {r['refusals']}")
+        facts = r.get("confirmed_facts", [])
+        if len(facts) != 1 or facts[0].get("code") != "JVM_REPORTED_DEADLOCK":
+            errors.append(f"bt01: expected exactly 1 JVM_REPORTED_DEADLOCK confirmed_fact, got {facts}")
+        else:
+            fact = facts[0]
+            details = fact.get("details", {})
+            involved = set(details.get("involved_threads", []))
+            cycle_threads = {n.get("thread_name") for n in details.get("cycle_nodes", [])}
+            if involved != EXPECTED_BT01_THREADS:
+                errors.append(f"bt01: expected involved_threads={sorted(EXPECTED_BT01_THREADS)}, got {sorted(involved)}")
+            if cycle_threads != EXPECTED_BT01_THREADS:
+                errors.append(f"bt01: expected cycle_nodes threads={sorted(EXPECTED_BT01_THREADS)}, got {sorted(cycle_threads)}")
+            resolved = check_evidence_refs(r, fact.get("evidence_ids", []), "bt01.confirmed_facts[0]", errors)
+            has_footer = any("Found one Java-level deadlock:" in (ev.get("excerpt") or "") for ev in resolved)
+            ev_threads = {ev.get("thread_name") for ev in resolved if ev.get("thread_name")}
+            if not has_footer:
+                errors.append("bt01: deadlock evidence missing JVM deadlock footer excerpt")
+            if not EXPECTED_BT01_THREADS.issubset(ev_threads):
+                errors.append(
+                    f"bt01: deadlock evidence missing thread stack attribution for {sorted(EXPECTED_BT01_THREADS - ev_threads)}"
+                )
+
+    # 3. BT-02: Healthy idle pool with per-worker monotonic ground truth & idle signal provenance
+    if bt02_ground_truth is None:
+        errors.append("bt02: missing ground_truth.json in BT-02 fixture directory")
+    else:
+        c1 = bt02_ground_truth.get("completed_tasks_at_dump1")
+        c2 = bt02_ground_truth.get("completed_tasks_at_dump2")
+        c3 = bt02_ground_truth.get("completed_tasks_at_dump3")
+        if not (isinstance(c1, int) and isinstance(c2, int) and isinstance(c3, int) and 0 < c1 < c2 < c3):
+            errors.append(f"bt02.ground_truth: expected strictly increasing positive totals, got ({c1}, {c2}, {c3})")
+        snaps = [
+            bt02_ground_truth.get("per_worker_completed_at_dump1"),
+            bt02_ground_truth.get("per_worker_completed_at_dump2"),
+            bt02_ground_truth.get("per_worker_completed_at_dump3"),
+        ]
+        totals = [c1, c2, c3]
+        if not all(isinstance(s, dict) for s in snaps):
+            errors.append("bt02.ground_truth: missing per_worker_completed_at_dump1..3 objects")
+        else:
+            for idx, (snap, total) in enumerate(zip(snaps, totals), start=1):
+                if set(snap.keys()) != EXPECTED_BT02_WORKERS:
+                    errors.append(
+                        f"bt02.ground_truth: dump{idx} worker keys mismatch: expected {sorted(EXPECTED_BT02_WORKERS)}, got {sorted(snap.keys())}"
+                    )
+                elif sum(snap.values()) != total:
+                    errors.append(
+                        f"bt02.ground_truth: dump{idx} per-worker sum {sum(snap.values())} != total {total}"
+                    )
+            if all(set(s.keys()) == EXPECTED_BT02_WORKERS for s in snaps):
+                for worker in sorted(EXPECTED_BT02_WORKERS):
+                    v1, v2, v3 = snaps[0][worker], snaps[1][worker], snaps[2][worker]
+                    if not (isinstance(v1, int) and isinstance(v2, int) and isinstance(v3, int) and 0 < v1 < v2 < v3):
+                        errors.append(
+                            f"bt02.ground_truth: worker {worker!r} progress not strictly monotonic: ({v1}, {v2}, {v3})"
+                        )
+
+    if "bt02" in reports:
+        r = reports["bt02"]
+        if r["comparability"]["status"] != "COMPARABLE":
+            errors.append(f"bt02: expected COMPARABLE, got {r['comparability']['status']!r}")
+        if r["comparability"].get("identity_provenance") != "INFERRED_RESIDENT_CONTINUITY":
+            errors.append(
+                f"bt02: expected INFERRED_RESIDENT_CONTINUITY provenance, got {r['comparability'].get('identity_provenance')!r}"
+            )
+        passed_checks = {c["check"] for c in r["comparability"].get("checks", []) if c.get("passed") is True}
+        if not EXPECTED_COMPARABLE_CHECKS.issubset(passed_checks):
+            errors.append(
+                f"bt02: missing passed comparability checks: {sorted(EXPECTED_COMPARABLE_CHECKS - passed_checks)}"
+            )
+        if r.get("confirmed_facts"):
+            errors.append(f"bt02: unexpected confirmed_facts on healthy idle pool: {r['confirmed_facts']}")
+        if r.get("refusals"):
+            errors.append(f"bt02: unexpected refusals on healthy idle pool: {r['refusals']}")
+        signals = r.get("signals", [])
+        if not signals:
+            errors.append("bt02: expected idle UNCHANGED_STACK_ACROSS_SAMPLES signal, got empty signals")
+        else:
+            non_idle = [s for s in signals if not s.get("likely_idle_worker")]
+            if non_idle:
+                errors.append(f"bt02: unexpected non-idle signals on healthy idle pool: {non_idle}")
+            idle_pool_sigs = [
+                s
+                for s in signals
+                if s.get("code") == "UNCHANGED_STACK_ACROSS_SAMPLES"
+                and s.get("likely_idle_worker") is True
+                and s.get("details", {}).get("pool_pattern") == "contract-parse-*"
+            ]
+            if len(idle_pool_sigs) != 1:
+                errors.append(f"bt02: expected exactly 1 contract-parse-* idle signal, got {idle_pool_sigs}")
+            else:
+                sig = idle_pool_sigs[0]
+                det = sig.get("details", {})
+                if det.get("thread_count") != 4:
+                    errors.append(f"bt02: expected idle pool thread_count=4, got {det.get('thread_count')!r}")
+                if det.get("sample_count") != 3:
+                    errors.append(f"bt02: expected idle pool sample_count=3, got {det.get('sample_count')!r}")
+                if det.get("identity_provenance") != "INFERRED_RESIDENT_CONTINUITY":
+                    errors.append(
+                        f"bt02: expected signal identity_provenance='INFERRED_RESIDENT_CONTINUITY', got {det.get('identity_provenance')!r}"
+                    )
+                if det.get("same_jvm_provenance_certain") is not False:
+                    errors.append(
+                        f"bt02: expected signal same_jvm_provenance_certain=False, got {det.get('same_jvm_provenance_certain')!r}"
+                    )
+                resolved = check_evidence_refs(r, sig.get("evidence_ids", []), "bt02.idle_signal", errors)
+                ev_threads = {ev.get("thread_name") for ev in resolved if ev.get("thread_name")}
+                ev_sources = {ev.get("source_file_id") for ev in resolved if ev.get("source_file_id")}
+                if not ev_threads or not ev_threads.issubset(EXPECTED_BT02_WORKERS):
+                    errors.append(f"bt02: idle signal evidence thread attribution unexpected: {sorted(ev_threads)}")
+                if len(ev_sources) < 2:
+                    errors.append(f"bt02: idle signal evidence must span >= 2 samples, got {sorted(ev_sources)}")
+
+    # 4. BT-03: Non-idle unchanged stack with zero confirmed_facts, non-certain provenance, and INSUFFICIENT_EVIDENCE refusal
+    if "bt03" in reports:
+        r = reports["bt03"]
+        if r["comparability"]["status"] != "COMPARABLE":
+            errors.append(f"bt03: expected COMPARABLE, got {r['comparability']['status']!r}")
+        if r["comparability"].get("identity_provenance") != "INFERRED_RESIDENT_CONTINUITY":
+            errors.append(
+                f"bt03: expected INFERRED_RESIDENT_CONTINUITY provenance, got {r['comparability'].get('identity_provenance')!r}"
+            )
+        if r.get("confirmed_facts"):
+            errors.append(f"bt03: expected zero confirmed_facts (stack equality is not proof), got {r['confirmed_facts']}")
+        non_idle_sigs = [
+            s
+            for s in r.get("signals", [])
+            if s.get("code") == "UNCHANGED_STACK_ACROSS_SAMPLES"
+            and s.get("likely_idle_worker") is False
+            and s.get("details", {}).get("pool_pattern") == "invoice-sync-*"
+        ]
+        if len(non_idle_sigs) != 1:
+            errors.append(f"bt03: expected exactly 1 non-idle invoice-sync-* signal, got {non_idle_sigs}")
+        else:
+            sig = non_idle_sigs[0]
+            det = sig.get("details", {})
+            if det.get("thread_count") != 2:
+                errors.append(f"bt03: expected invoice-sync-* thread_count=2, got {det.get('thread_count')!r}")
+            if det.get("sample_count") != 3:
+                errors.append(f"bt03: expected invoice-sync-* sample_count=3, got {det.get('sample_count')!r}")
+            if det.get("identity_provenance") != "INFERRED_RESIDENT_CONTINUITY":
+                errors.append(
+                    f"bt03: expected signal identity_provenance='INFERRED_RESIDENT_CONTINUITY', got {det.get('identity_provenance')!r}"
+                )
+            if det.get("same_jvm_provenance_certain") is not False:
+                errors.append(
+                    f"bt03: expected signal same_jvm_provenance_certain=False, got {det.get('same_jvm_provenance_certain')!r}"
+                )
+            resolved = check_evidence_refs(r, sig.get("evidence_ids", []), "bt03.non_idle_signal", errors)
+            ev_threads = {ev.get("thread_name") for ev in resolved if ev.get("thread_name")}
+            ev_sources = {ev.get("source_file_id") for ev in resolved if ev.get("source_file_id")}
+            if ev_threads != EXPECTED_BT03_THREADS:
+                errors.append(
+                    f"bt03: expected evidence thread attribution {sorted(EXPECTED_BT03_THREADS)}, got {sorted(ev_threads)}"
+                )
+            if len(ev_sources) < 2:
+                errors.append(f"bt03: non-idle signal evidence must span >= 2 samples, got {sorted(ev_sources)}")
+        refusals = r.get("refusals", [])
+        if len(refusals) != 1 or refusals[0].get("code") != "INSUFFICIENT_EVIDENCE":
+            errors.append(f"bt03: expected exactly 1 INSUFFICIENT_EVIDENCE refusal, got {refusals}")
+        else:
+            ref = refusals[0]
+            if not ref.get("missing_evidence"):
+                errors.append("bt03: INSUFFICIENT_EVIDENCE refusal missing missing_evidence list")
+            check_evidence_refs(r, ref.get("evidence_ids", []), "bt03.refusals[0]", errors)
+
+    # 5. BT-04: Incomparable dumps from two JVMs with explicit RESIDENT_THREAD_CONTINUITY failure
+    if "bt04" in reports:
+        r = reports["bt04"]
+        if r["comparability"]["status"] != "INCOMPARABLE":
+            errors.append(f"bt04: expected INCOMPARABLE, got {r['comparability']['status']!r}")
+        if r["comparability"].get("identity_provenance") != "UNVERIFIED":
+            errors.append(
+                f"bt04: expected UNVERIFIED provenance, got {r['comparability'].get('identity_provenance')!r}"
+            )
+        failed_checks = {c["check"] for c in r["comparability"].get("checks", []) if c.get("passed") is False}
+        if "RESIDENT_THREAD_CONTINUITY" not in failed_checks:
+            errors.append(f"bt04: expected failed RESIDENT_THREAD_CONTINUITY check, got failed={sorted(failed_checks)}")
+        if r.get("confirmed_facts"):
+            errors.append(f"bt04: expected zero confirmed_facts on INCOMPARABLE dumps, got {r['confirmed_facts']}")
+        if r.get("signals"):
+            errors.append(f"bt04: expected zero signals on INCOMPARABLE dumps, got {r['signals']}")
+        refusals = r.get("refusals", [])
+        if len(refusals) != 1 or refusals[0].get("code") != "INCOMPARABLE_DUMPS":
+            errors.append(f"bt04: expected exactly 1 INCOMPARABLE_DUMPS refusal, got {refusals}")
+        elif not refusals[0].get("reason") or not refusals[0].get("missing_evidence"):
+            errors.append("bt04: INCOMPARABLE_DUMPS refusal missing reason or missing_evidence")
+
+    return errors
+
+
+def run_mutation_negative_tests(
+    raw_meta_by_case: dict[str, list[dict[str, Any]]],
+    reports: dict[str, dict[str, Any]],
+    bt02_ground_truth: dict[str, Any],
+    expected_major: str,
+) -> list[str]:
+    """Verify that targeted mutations in raw dumps, ground truth, or reports cause verify_all() to fail."""
+    failures: list[str] = []
+
+    def assert_rejected(case_name: str, mut_meta, mut_reports, mut_gt) -> None:
+        errs = verify_all(mut_meta, mut_reports, mut_gt, expected_major)
+        if not errs:
+            failures.append(f"mutation {case_name!r} unexpectedly PASSED verify_all()")
+
+    # M1: Wrong JDK major version in one raw dump header
+    m = copy.deepcopy(raw_meta_by_case)
+    m["bt01"][0]["header"] = "Full thread dump OpenJDK 64-Bit Server VM (99.0.1+1 mixed mode):"
+    assert_rejected("raw_header_wrong_jdk", m, reports, bt02_ground_truth)
+
+    # M2: Raw dump SHA-256 mismatch against CLI report input
+    m = copy.deepcopy(raw_meta_by_case)
+    m["bt01"][0]["sha256"] = "0" * 64
+    assert_rejected("raw_sha256_mismatch", m, reports, bt02_ground_truth)
+
+    # M3: BT-01 corrupted deadlock member
+    reps = copy.deepcopy(reports)
+    reps["bt01"]["confirmed_facts"][0]["details"]["involved_threads"] = ["billing-worker-1", "bystander-worker"]
+    assert_rejected("bt01_wrong_member", raw_meta_by_case, reps, bt02_ground_truth)
+
+    # M4: BT-01 broken evidence attribution
+    reps = copy.deepcopy(reports)
+    first_eid = reps["bt01"]["confirmed_facts"][0]["evidence_ids"][0]
+    del reps["bt01"]["evidence"][first_eid]
+    assert_rejected("bt01_missing_evidence_entry", raw_meta_by_case, reps, bt02_ground_truth)
+
+    # M5: BT-02 dropped all idle signals
+    reps = copy.deepcopy(reports)
+    reps["bt02"]["signals"] = []
+    assert_rejected("bt02_dropped_idle_signals", raw_meta_by_case, reps, bt02_ground_truth)
+
+    # M6: BT-02 missing worker in idle pool count
+    reps = copy.deepcopy(reports)
+    reps["bt02"]["signals"][0]["details"]["thread_count"] = 3
+    assert_rejected("bt02_wrong_worker_count", raw_meta_by_case, reps, bt02_ground_truth)
+
+    # M7: BT-02 non-monotonic per-worker ground truth
+    gt = copy.deepcopy(bt02_ground_truth)
+    gt["per_worker_completed_at_dump2"]["contract-parse-4"] = gt["per_worker_completed_at_dump1"]["contract-parse-4"]
+    assert_rejected("bt02_non_monotonic_ground_truth", raw_meta_by_case, reports, gt)
+
+    # M8: BT-02 false certain provenance on inferred continuity
+    reps = copy.deepcopy(reports)
+    reps["bt02"]["signals"][0]["details"]["same_jvm_provenance_certain"] = True
+    assert_rejected("bt02_false_certain_provenance", raw_meta_by_case, reps, bt02_ground_truth)
+
+    # M9: BT-03 false confirmed fact alongside signal/refusal
+    reps = copy.deepcopy(reports)
+    reps["bt03"]["confirmed_facts"] = [{"code": "FALSE_HANG", "summary": "bad", "details": {}, "evidence_ids": []}]
+    assert_rejected("bt03_false_confirmed_fact", raw_meta_by_case, reps, bt02_ground_truth)
+
+    # M10: BT-03 false certain provenance
+    reps = copy.deepcopy(reports)
+    reps["bt03"]["signals"][0]["details"]["same_jvm_provenance_certain"] = True
+    assert_rejected("bt03_false_certain_provenance", raw_meta_by_case, reps, bt02_ground_truth)
+
+    # M11: BT-04 missing RESIDENT_THREAD_CONTINUITY failure reason
+    reps = copy.deepcopy(reports)
+    for chk in reps["bt04"]["comparability"]["checks"]:
+        if chk["check"] == "RESIDENT_THREAD_CONTINUITY":
+            chk["passed"] = True
+    assert_rejected("bt04_missing_continuity_failure", raw_meta_by_case, reps, bt02_ground_truth)
+
+    return failures
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Verify BT-01..BT-04 raw dumps and CLI outputs from live HotSpot jstack -l.")
+    parser = argparse.ArgumentParser(
+        description="Verify BT-01..BT-04 raw dumps, BT-02 ground truth, and CLI outputs from live HotSpot jstack -l."
+    )
     parser.add_argument("--fixtures-dir", required=True, help="Directory containing bt01..bt04 raw dump subdirectories")
     parser.add_argument("--out-dir", required=True, help="Directory containing bt01.json..bt04.json")
     parser.add_argument("--expected-major", default="21", help="Expected HotSpot JDK major version prefix in raw jvm_header")
@@ -33,70 +429,41 @@ def main() -> int:
 
     fixtures_dir = Path(args.fixtures_dir)
     out_dir = Path(args.out_dir)
-    errors: list[str] = []
 
-    raw_candidates = list(fixtures_dir.glob("bt01*/dump1.txt")) + \
-                     list(fixtures_dir.glob("bt02*/dump*.txt")) + \
-                     list(fixtures_dir.glob("bt03*/dump*.txt")) + \
-                     list(fixtures_dir.glob("bt04*/jvm_*_dump1.txt"))
-    if len(raw_candidates) < 9:
-        errors.append(f"Expected >= 9 raw BT-01..BT-04 dump files under {fixtures_dir}, found {len(raw_candidates)}")
-    for raw_file in sorted(raw_candidates):
-        check_raw_header(raw_file, args.expected_major, errors)
+    raw_meta_by_case = {
+        "bt01": [inspect_raw_dump(p) for p in sorted(fixtures_dir.glob("bt01*/dump1.txt"))],
+        "bt02": [inspect_raw_dump(p) for p in sorted(fixtures_dir.glob("bt02*/dump*.txt"))],
+        "bt03": [inspect_raw_dump(p) for p in sorted(fixtures_dir.glob("bt03*/dump*.txt"))],
+        "bt04": [inspect_raw_dump(p) for p in sorted(fixtures_dir.glob("bt04*/jvm_*_dump1.txt"))],
+    }
 
-    reports = {}
+    gt_candidates = sorted(fixtures_dir.glob("bt02*/ground_truth.json"))
+    bt02_ground_truth = load_json(gt_candidates[0]) if gt_candidates else None
+
+    reports: dict[str, dict[str, Any]] = {}
     for name in ("bt01", "bt02", "bt03", "bt04"):
         p = out_dir / f"{name}.json"
-        if not p.exists():
-            errors.append(f"Missing report file: {p}")
-            continue
-        rep = load_json(p)
-        reports[name] = rep
-        if rep.get("schema_version") != "1.1.0":
-            errors.append(f"{name}: expected schema_version 1.1.0, got {rep.get('schema_version')!r}")
+        if p.exists():
+            reports[name] = load_json(p)
 
-    if "bt01" in reports:
-        r = reports["bt01"]
-        if r["comparability"]["status"] != "SINGLE_DUMP":
-            errors.append(f"bt01: expected SINGLE_DUMP, got {r['comparability']['status']}")
-        if not any(f["code"] == "JVM_REPORTED_DEADLOCK" for f in r["confirmed_facts"]):
-            errors.append("bt01: missing JVM_REPORTED_DEADLOCK in confirmed_facts")
-
-    if "bt02" in reports:
-        r = reports["bt02"]
-        if r["comparability"]["status"] != "COMPARABLE":
-            errors.append(f"bt02: expected COMPARABLE, got {r['comparability']['status']} ({r['comparability'].get('reason')})")
-        if r["confirmed_facts"]:
-            errors.append(f"bt02: unexpected confirmed_facts on healthy idle pool: {r['confirmed_facts']}")
-        if r["refusals"]:
-            errors.append(f"bt02: unexpected refusals on healthy idle pool: {r['refusals']}")
-
-    if "bt03" in reports:
-        r = reports["bt03"]
-        if r["comparability"]["status"] != "COMPARABLE":
-            errors.append(f"bt03: expected COMPARABLE, got {r['comparability']['status']} ({r['comparability'].get('reason')})")
-        if not any(s["code"] == "UNCHANGED_STACK_ACROSS_SAMPLES" and not s["likely_idle_worker"] for s in r["signals"]):
-            errors.append("bt03: missing non-idle UNCHANGED_STACK_ACROSS_SAMPLES signal")
-        if not any(ref["code"] == "INSUFFICIENT_EVIDENCE" for ref in r["refusals"]):
-            errors.append("bt03: missing INSUFFICIENT_EVIDENCE refusal")
-
-    if "bt04" in reports:
-        r = reports["bt04"]
-        if r["comparability"]["status"] != "INCOMPARABLE":
-            errors.append(f"bt04: expected INCOMPARABLE, got {r['comparability']['status']}")
-        if r["comparability"]["identity_provenance"] != "UNVERIFIED":
-            errors.append(f"bt04: expected UNVERIFIED provenance, got {r['comparability']['identity_provenance']}")
-        if not any(ref["code"] == "INCOMPARABLE_DUMPS" for ref in r["refusals"]):
-            errors.append("bt04: missing INCOMPARABLE_DUMPS refusal")
-        if r["signals"]:
-            errors.append(f"bt04: expected zero signals on INCOMPARABLE dumps, got {r['signals']}")
-
+    errors = verify_all(raw_meta_by_case, reports, bt02_ground_truth, args.expected_major)
     if errors:
         for e in errors:
             print(f"[FAIL] {e}", file=sys.stderr)
         return 1
 
-    print(f"[OK] Live HotSpot JDK {args.expected_major} platform-thread verification passed ({len(raw_candidates)} raw dumps, BT-01..BT-04, schema v1.1.0)")
+    mut_failures = run_mutation_negative_tests(raw_meta_by_case, reports, bt02_ground_truth, args.expected_major)
+    if mut_failures:
+        for f in mut_failures:
+            print(f"[FAIL] {f}", file=sys.stderr)
+        return 1
+
+    total_raw = sum(len(v) for v in raw_meta_by_case.values())
+    print(
+        f"[OK] Live HotSpot JDK {args.expected_major} platform-thread verification passed "
+        f"({total_raw} raw dumps SHA-256/line_count bound, BT-01..BT-04 oracle + BT-02 per-worker ground truth, "
+        f"11/11 mutation negative cases rejected, schema v1.1.0)"
+    )
     return 0
 
 
