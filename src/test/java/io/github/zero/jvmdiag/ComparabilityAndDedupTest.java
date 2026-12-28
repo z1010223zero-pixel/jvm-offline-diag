@@ -380,4 +380,153 @@ class ComparabilityAndDedupTest {
         assertFalse(report.confirmedFacts().isEmpty(), "Single-dump verified deadlock must still be reported");
         assertTrue(report.confirmedFacts().stream().anyMatch(f -> "JVM_REPORTED_DEADLOCK".equals(f.code())));
     }
+
+    @Test
+    void captureSessionAloneDoesNotPromoteToExplicitCaptureIdentity(@TempDir Path tempDir) throws Exception {
+        String body = """
+                2026-12-28 05:30:00
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
+
+                "Reference Handler" #2 daemon prio=10 os_prio=0 tid=0x00007f1100022000 nid=0x10 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+                \tat java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+
+                "Finalizer" #3 daemon prio=8 os_prio=0 tid=0x00007f1100024000 nid=0x11 in Object.wait()
+                   java.lang.Thread.State: WAITING (on object monitor)
+                \tat java.lang.Object.wait(Native Method)
+
+                "Signal Dispatcher" #4 daemon prio=9 os_prio=0 tid=0x00007f1100026000 nid=0x12 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+
+                "batch-worker-1" #12 prio=5 os_prio=0 tid=0x00007f1100099000 nid=0x20 waiting on condition
+                   java.lang.Thread.State: TIMED_WAITING (sleeping)
+                \tat java.lang.Thread.sleep(Native Method)
+                \tat com.example.BatchJob.run(BatchJob.java:42)
+                """;
+        Path f1 = tempDir.resolve("batch_only_1.txt");
+        Path f2 = tempDir.resolve("batch_only_2.txt");
+        Files.writeString(f1, "# capture_session=batch-20261228\n" + body, StandardCharsets.UTF_8);
+        Files.writeString(f2, "# capture_session=batch-20261228\n" + body.replace("05:30:00", "05:30:10"), StandardCharsets.UTF_8);
+
+        JstackReport report = analyzer.analyze(List.of(f1, f2), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(report, 12_288).isEmpty());
+        assertEquals("COMPARABLE", report.comparability().status());
+        assertEquals("INFERRED_RESIDENT_CONTINUITY", report.comparability().identityProvenance(),
+                "# capture_session alone is batch metadata and must NOT promote provenance to EXPLICIT_CAPTURE_IDENTITY");
+        assertEquals(1, report.signals().size());
+        assertEquals("INFERRED_RESIDENT_CONTINUITY", report.signals().get(0).details().get("identity_provenance"));
+        assertEquals(Boolean.FALSE, report.signals().get(0).details().get("same_jvm_provenance_certain"));
+    }
+
+    @Test
+    void bothHeadersInDifferentOrderAcrossDumpsVerifyExplicitCaptureIdentity(@TempDir Path tempDir) throws Exception {
+        String body = """
+                2026-12-28 05:30:00
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
+
+                "Reference Handler" #2 daemon prio=10 os_prio=0 tid=0x00007f1100022000 nid=0x10 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+                \tat java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+
+                "Finalizer" #3 daemon prio=8 os_prio=0 tid=0x00007f1100024000 nid=0x11 in Object.wait()
+                   java.lang.Thread.State: WAITING (on object monitor)
+                \tat java.lang.Object.wait(Native Method)
+
+                "Signal Dispatcher" #4 daemon prio=9 os_prio=0 tid=0x00007f1100026000 nid=0x12 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+
+                "sync-worker-1" #12 prio=5 os_prio=0 tid=0x00007f1100099000 nid=0x20 waiting on condition
+                   java.lang.Thread.State: TIMED_WAITING (sleeping)
+                \tat java.lang.Thread.sleep(Native Method)
+                \tat com.example.SyncJob.run(SyncJob.java:42)
+                """;
+        Path f1 = tempDir.resolve("order_1.txt");
+        Path f2 = tempDir.resolve("order_2.txt");
+        Files.writeString(f1, "# capture_session=batch-1\n# jvm_instance_id=svc-alpha:pid-42\n" + body, StandardCharsets.UTF_8);
+        Files.writeString(f2, "# jvm_instance_id=svc-alpha:pid-42\n# capture_session=batch-1\n" + body.replace("05:30:00", "05:30:10"), StandardCharsets.UTF_8);
+
+        JstackReport report = analyzer.analyze(List.of(f1, f2), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(report, 12_288).isEmpty());
+        assertEquals("COMPARABLE", report.comparability().status());
+        assertEquals("EXPLICIT_CAPTURE_IDENTITY", report.comparability().identityProvenance());
+        assertEquals(1, report.signals().size());
+        assertEquals("EXPLICIT_CAPTURE_IDENTITY", report.signals().get(0).details().get("identity_provenance"));
+        assertEquals(Boolean.TRUE, report.signals().get(0).details().get("same_jvm_provenance_certain"));
+    }
+
+    @Test
+    void sameCaptureSessionWithDifferentJvmInstanceIdIsRejected(@TempDir Path tempDir) throws Exception {
+        String body = """
+                2026-12-28 05:30:00
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
+
+                "Reference Handler" #2 daemon prio=10 os_prio=0 tid=0x00007f1100022000 nid=0x10 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+                \tat java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+
+                "Finalizer" #3 daemon prio=8 os_prio=0 tid=0x00007f1100024000 nid=0x11 in Object.wait()
+                   java.lang.Thread.State: WAITING (on object monitor)
+                \tat java.lang.Object.wait(Native Method)
+
+                "Signal Dispatcher" #4 daemon prio=9 os_prio=0 tid=0x00007f1100026000 nid=0x12 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+                """;
+        Path f1 = tempDir.resolve("same_batch_diff_jvm_1.txt");
+        Path f2 = tempDir.resolve("same_batch_diff_jvm_2.txt");
+        // # capture_session appears first in both dumps; parser must still read # jvm_instance_id and detect mismatch
+        Files.writeString(f1, "# capture_session=batch-1\n# jvm_instance_id=pod-a:pid-1\n" + body, StandardCharsets.UTF_8);
+        Files.writeString(f2, "# capture_session=batch-1\n# jvm_instance_id=pod-b:pid-1\n" + body.replace("05:30:00", "05:30:10"), StandardCharsets.UTF_8);
+
+        JstackReport report = analyzer.analyze(List.of(f1, f2), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(report, 12_288).isEmpty());
+        assertEquals("INCOMPARABLE", report.comparability().status());
+        assertEquals("UNVERIFIED", report.comparability().identityProvenance());
+        assertTrue(report.comparability().checks().stream()
+                .anyMatch(c -> "CAPTURE_SESSION_IDENTITY".equals(c.check()) && !c.passed()));
+        assertTrue(report.refusals().stream().anyMatch(r -> "INCOMPARABLE_DUMPS".equals(r.code())));
+    }
+
+    @Test
+    void intraDumpConflictingJvmInstanceOrCaptureSessionHeadersAreRejected(@TempDir Path tempDir) throws Exception {
+        String body = """
+                2026-12-28 05:30:00
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
+
+                "Reference Handler" #2 daemon prio=10 os_prio=0 tid=0x00007f1100022000 nid=0x10 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+                \tat java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+
+                "Finalizer" #3 daemon prio=8 os_prio=0 tid=0x00007f1100024000 nid=0x11 in Object.wait()
+                   java.lang.Thread.State: WAITING (on object monitor)
+                \tat java.lang.Object.wait(Native Method)
+
+                "Signal Dispatcher" #4 daemon prio=9 os_prio=0 tid=0x00007f1100026000 nid=0x12 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+                """;
+        // Case A: conflicting # jvm_instance_id inside dump1
+        Path a1 = tempDir.resolve("conflict_jvm_1.txt");
+        Path a2 = tempDir.resolve("conflict_jvm_2.txt");
+        Files.writeString(a1, "# jvm_instance_id=pod-a:pid-1\n# jvm_instance_id=pod-b:pid-1\n" + body, StandardCharsets.UTF_8);
+        Files.writeString(a2, "# jvm_instance_id=pod-a:pid-1\n" + body.replace("05:30:00", "05:30:10"), StandardCharsets.UTF_8);
+
+        JstackReport repA = analyzer.analyze(List.of(a1, a2), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(repA, 12_288).isEmpty());
+        assertEquals("INCOMPARABLE", repA.comparability().status());
+        assertEquals("UNVERIFIED", repA.comparability().identityProvenance());
+        assertTrue(repA.comparability().checks().stream()
+                .anyMatch(c -> "CAPTURE_SESSION_IDENTITY".equals(c.check()) && !c.passed()));
+
+        // Case B: conflicting # capture_session inside dump1
+        Path b1 = tempDir.resolve("conflict_sess_1.txt");
+        Path b2 = tempDir.resolve("conflict_sess_2.txt");
+        Files.writeString(b1, "# capture_session=batch-1\n# capture_session=batch-2\n# jvm_instance_id=pod-a:pid-1\n" + body, StandardCharsets.UTF_8);
+        Files.writeString(b2, "# capture_session=batch-1\n# jvm_instance_id=pod-a:pid-1\n" + body.replace("05:30:00", "05:30:10"), StandardCharsets.UTF_8);
+
+        JstackReport repB = analyzer.analyze(List.of(b1, b2), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(repB, 12_288).isEmpty());
+        assertEquals("INCOMPARABLE", repB.comparability().status());
+        assertEquals("UNVERIFIED", repB.comparability().identityProvenance());
+        assertTrue(repB.comparability().checks().stream()
+                .anyMatch(c -> "CAPTURE_SESSION_IDENTITY".equals(c.check()) && !c.passed()));
+    }
 }

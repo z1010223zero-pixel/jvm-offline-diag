@@ -31,7 +31,7 @@ jobs:
       - name: Install jsonschema
         run: pip install jsonschema
 
-      - name: Run CLI on BT-01..BT-06 and negative fixtures and validate against JSON Schema
+      - name: Run CLI on BT-01..BT-06 and negative fixtures and validate against JSON Schema v1.1.0
         run: |
           CP="target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)"
           mkdir -p /tmp/diag-out
@@ -45,7 +45,8 @@ jobs:
           java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt02_idle_pool/dump1.txt fixtures/jstack/bt02_idle_pool/dump1.txt > /tmp/diag-out/neg_duplicate.json
           java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt02_idle_pool/dump3.txt fixtures/jstack/bt02_idle_pool/dump1.txt > /tmp/diag-out/neg_out_of_order.json
           java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt01_deadlock/dump1.txt --max-file-bytes 100 > /tmp/diag-out/neg_input_limit.json
-          python3 scripts/validate_schema.py schemas/jstack-report-v1.json /tmp/diag-out/*.json
+          python3 scripts/validate_schema.py schemas/jstack-report-v1.1.json /tmp/diag-out/*.json
+          python3 scripts/verify_schema_compat.py --v10-schema schemas/jstack-report-v1.json --v11-schema schemas/jstack-report-v1.1.json --v11-sample /tmp/diag-out/bt01.json
 
       - name: Run pinned TDA 3.2 baseline comparison on BT-01..BT-04
         run: |

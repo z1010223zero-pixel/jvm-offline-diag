@@ -67,11 +67,11 @@ Before emitting any cross-dump signal (`>= 2` input files), `ComparabilityChecke
 2. **`JVM_HEADER_MATCH`**: Non-empty, identical `Full thread dump ...` JVM banner across all inputs.
 3. **`TIMESTAMP_MONOTONIC`**: All dump header timestamps must exist and be **strictly increasing** (`ts[i] > ts[i-1]`), rejecting reverse order and identical timestamps.
 4. **`TIME_WINDOW_WITHIN_LIMIT`**: Total span `ts[last] - ts[first] <= max_window_minutes` (default `30`).
-5. **`CAPTURE_SESSION_IDENTITY`** (when optional `# jvm_instance_id=` or `# capture_session=` header comments appear in lines 1..5): All dumps must carry the same session identifier; partial presence or mismatch fails comparability.
+5. **`CAPTURE_SESSION_IDENTITY`** (when optional `# jvm_instance_id=` and/or `# capture_session=` header comments appear before the thread body): The parser collects **all** `# jvm_instance_id=` and `# capture_session=` declarations separately. Intra-dump duplicate conflicting declarations, partial presence, or cross-dump mismatches on either header fail comparability (`INCOMPARABLE` / `UNVERIFIED`).
 6. **`RESIDENT_THREAD_CONTINUITY`**: Extracts resident system threads (`Reference Handler`, `Finalizer`, `Signal Dispatcher`, `Notification Thread`, `Common-Cleaner`, `Service Thread`, `Monitor Deflation Thread`, `C1 CompilerThread0`, `C2 CompilerThread0`) with both non-empty native `tid` (ASLR `JavaThread*` pointer) and OS `nid`. Requires `>= 3` resident threads per dump including all 3 core HotSpot daemons (`Reference Handler`, `Finalizer`, `Signal Dispatcher`), zero missing `tid`/`nid`, zero duplicate resident thread names, zero duplicate/shared `tid` or `nid` across resident threads, and 100% `(tid, nid)` identity match for shared resident threads across all dumps.
 7. **Explicit Provenance Distinction**:
-   - `EXPLICIT_CAPTURE_IDENTITY`: All dumps carry matching `# jvm_instance_id=` / `# capture_session=` headers corroborated by `RESIDENT_THREAD_CONTINUITY`.
-   - `INFERRED_RESIDENT_CONTINUITY`: Standard raw `jstack -l` dumps without capture session headers; continuity is explicitly marked as heuristic/inferred (not independently proven) in both `comparability.identity_provenance` and cross-dump signal `details`.
+   - `EXPLICIT_CAPTURE_IDENTITY`: All dumps carry non-conflicting, matching `# jvm_instance_id=` headers (with no conflicting `# capture_session=`) corroborated by `RESIDENT_THREAD_CONTINUITY`.
+   - `INFERRED_RESIDENT_CONTINUITY`: Standard raw `jstack -l` dumps without `# jvm_instance_id=` (including dumps carrying `# capture_session=` batch metadata alone, which does not prove same JVM instance); continuity is explicitly marked as heuristic/inferred (not independently proven) in both `comparability.identity_provenance` and cross-dump signal `details`.
    - `UNVERIFIED`: Any check failed (`status == INCOMPARABLE`), `INCOMPARABLE_DUMPS` is emitted, and cross-dump signals are suppressed while single-dump verified deadlocks remain reported.
 
 ## 6. Item-Level Budget & Compact `BUDGET_EXCEEDED` Mode (DOT-003 & Issue #4)
@@ -98,3 +98,10 @@ Before emitting any cross-dump signal (`>= 2` input files), `ComparabilityChecke
   - Trend signal only: `SUSPECTED_SUSTAINED_GROWTH_REQUIRES_VERIFICATION`.
 - **Phase 3 — Flame Graphs**:
   - v1 accepts only folded/collapsed stack text with explicit `event` (`cpu`, `wall`, `alloc`, `lock`) and `unit` metadata; SVG/HTML deferred.
+
+## 9. Schema Versioning & Compatibility Policy (DOT-008)
+
+- **Immutability of published schemas**: Once a schema version is published with `additionalProperties: false`, its contract is frozen and never mutated in place.
+- **`1.0.0` (`schemas/jstack-report-v1.json`)**: Frozen baseline contract (`schema_version: "1.0.0"`, `comparability` without `identity_provenance`).
+- **`1.1.0` (`schemas/jstack-report-v1.1.json`)**: Active Phase 1 contract (`schema_version: "1.1.0"`), explicitly adding required `comparability.identity_provenance` (`SINGLE_DUMP | EXPLICIT_CAPTURE_IDENTITY | INFERRED_RESIDENT_CONTINUITY | UNVERIFIED`).
+- **Consumer Migration & Verification**: Downstream parsers must dispatch on `schema_version`. CI enforces cross-version isolation via `scripts/verify_schema_compat.py` (verifying frozen `1.0.0` fixtures pass `v1.0` and fail `v1.1`, while live `1.1.0` CLI outputs pass `v1.1` and fail frozen `v1.0`).

@@ -9,6 +9,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -16,12 +17,14 @@ import java.util.Set;
 /**
  * Enforces DOT-002 cross-dump comparability and independent-sampling rules.
  * Refuses cross-dump comparison on duplicate files, non-strictly-increasing timestamps,
- * header mismatches, excessive windows, mismatched/partial capture session identity, or
- * missing/mismatched/ambiguous resident JVM thread (tid + nid) identity.
- * Explicitly distinguishes EXPLICIT_CAPTURE_IDENTITY (matching # jvm_instance_id / # capture_session
- * across all dumps corroborated by resident daemon continuity) from INFERRED_RESIDENT_CONTINUITY
- * (heuristic continuity inferred solely from >= 3 unique core/resident system threads when no
- * capture session header is present) and UNVERIFIED (INCOMPARABLE).
+ * header mismatches, excessive windows, intra-dump conflicting or cross-dump mismatched
+ * # jvm_instance_id / # capture_session headers, or missing/mismatched/ambiguous resident
+ * JVM thread (tid + nid) identity.
+ * Explicitly distinguishes EXPLICIT_CAPTURE_IDENTITY (non-conflicting matching # jvm_instance_id
+ * across all dumps corroborated by resident daemon continuity, with no conflicting # capture_session)
+ * from INFERRED_RESIDENT_CONTINUITY (heuristic continuity inferred from >= 3 unique core/resident
+ * system threads when # jvm_instance_id is absent, including when only # capture_session is declared)
+ * and UNVERIFIED (INCOMPARABLE).
  */
 public final class ComparabilityChecker {
 
@@ -137,27 +140,37 @@ public final class ComparabilityChecker {
             failureReasons.add(windowDetail);
         }
 
-        // 5. CAPTURE_SESSION_IDENTITY (if any dump declares # jvm_instance_id / # capture_session, all must match)
-        boolean anySessionDeclared = dumps.stream().anyMatch(d -> d.captureSessionId() != null && !d.captureSessionId().isBlank());
-        boolean explicitSessionVerified = false;
-        if (anySessionDeclared) {
-            String baseSession = dumps.get(0).captureSessionId();
-            boolean sessionPassed = (baseSession != null && !baseSession.isBlank());
-            String sessionDetail = sessionPassed
-                    ? "Explicit capture/JVM instance identity matches across all dumps"
-                    : "Missing capture/JVM instance identity in " + dumps.get(0).sourceFileId();
-            if (sessionPassed) {
-                for (int i = 1; i < dumps.size(); i++) {
-                    String s = dumps.get(i).captureSessionId();
-                    if (s == null || !s.equals(baseSession)) {
-                        sessionPassed = false;
-                        sessionDetail = "Capture/JVM instance identity mismatch between "
-                                + dumps.get(0).sourceFileId() + " and " + dumps.get(i).sourceFileId();
-                        break;
-                    }
-                }
+        // 5. CAPTURE_SESSION_IDENTITY
+        // Separately validate ALL # jvm_instance_id= and # capture_session= header declarations.
+        // Only non-conflicting, matching # jvm_instance_id= across all dumps (with no # capture_session= conflict)
+        // upgrades identity_provenance to EXPLICIT_CAPTURE_IDENTITY; # capture_session= alone is batch metadata
+        // and does not independently prove same JVM instance.
+        boolean anyJvmInstanceDeclared = dumps.stream().anyMatch(d -> !d.jvmInstanceIds().isEmpty());
+        boolean anyCaptureSessionDeclared = dumps.stream().anyMatch(d -> !d.captureSessionIds().isEmpty());
+        boolean explicitInstanceVerified = false;
+        if (anyJvmInstanceDeclared || anyCaptureSessionDeclared) {
+            List<String> identityErrors = new ArrayList<>();
+
+            if (anyJvmInstanceDeclared) {
+                validateHeaderIdentity(dumps, true, identityErrors);
             }
-            explicitSessionVerified = sessionPassed;
+            if (anyCaptureSessionDeclared) {
+                validateHeaderIdentity(dumps, false, identityErrors);
+            }
+
+            boolean sessionPassed = identityErrors.isEmpty();
+            String sessionDetail;
+            if (!sessionPassed) {
+                sessionDetail = String.join("; ", identityErrors);
+            } else if (anyJvmInstanceDeclared && anyCaptureSessionDeclared) {
+                sessionDetail = "Explicit # jvm_instance_id and # capture_session headers match across all dumps without conflicts";
+            } else if (anyJvmInstanceDeclared) {
+                sessionDetail = "Explicit # jvm_instance_id header matches across all dumps without conflicts";
+            } else {
+                sessionDetail = "Matching # capture_session batch header across all dumps, but no # jvm_instance_id declared (batch ID alone does not prove same JVM instance; provenance remains INFERRED_RESIDENT_CONTINUITY)";
+            }
+
+            explicitInstanceVerified = sessionPassed && anyJvmInstanceDeclared;
             checks.add(new ComparabilityCheck("CAPTURE_SESSION_IDENTITY", sessionPassed, sessionDetail));
             if (!sessionPassed) {
                 failureReasons.add(sessionDetail);
@@ -167,9 +180,9 @@ public final class ComparabilityChecker {
         // 6. RESIDENT_THREAD_CONTINUITY (strictly requires >= 3 resident system threads including
         //    all core HotSpot daemons with non-empty, unique tid and unique nid, and 100% match)
         boolean continuityPassed = true;
-        String continuityDetail = explicitSessionVerified
-                ? "All core and resident system thread (tid, nid) pairs match across all dumps (corroborated by explicit capture/JVM instance identity)"
-                : "Heuristic same-JVM continuity inferred from matching core/resident system thread (tid, nid) pairs across all dumps (no explicit # jvm_instance_id / # capture_session header; same-JVM provenance is inferred, not independently proven)";
+        String continuityDetail = explicitInstanceVerified
+                ? "All core and resident system thread (tid, nid) pairs match across all dumps (corroborated by explicit # jvm_instance_id identity)"
+                : "Heuristic same-JVM continuity inferred from matching core/resident system thread (tid, nid) pairs across all dumps (no explicit # jvm_instance_id header; same-JVM provenance is inferred, not independently proven)";
         ResidentIdentity baseResident = extractResidentTidNidPairs(dumps.get(0));
         if (!baseResident.valid()) {
             continuityPassed = false;
@@ -207,10 +220,54 @@ public final class ComparabilityChecker {
         }
 
         if (failureReasons.isEmpty()) {
-            String provenance = explicitSessionVerified ? PROVENANCE_EXPLICIT : PROVENANCE_INFERRED;
+            String provenance = explicitInstanceVerified ? PROVENANCE_EXPLICIT : PROVENANCE_INFERRED;
             return new Comparability("COMPARABLE", provenance, checks, null);
         }
         return new Comparability("INCOMPARABLE", PROVENANCE_UNVERIFIED, checks, String.join("; ", failureReasons));
+    }
+
+    private static void validateHeaderIdentity(List<ParsedDump> dumps, boolean isJvmInstance, List<String> errors) {
+        String headerName = isJvmInstance ? "# jvm_instance_id" : "# capture_session";
+        List<String> resolvedPerDump = new ArrayList<>(dumps.size());
+        boolean intraDumpConflict = false;
+        for (ParsedDump d : dumps) {
+            List<String> values = isJvmInstance ? d.jvmInstanceIds() : d.captureSessionIds();
+            Set<String> distinct = new LinkedHashSet<>();
+            for (String v : values) {
+                if (v != null && !v.isBlank()) {
+                    distinct.add(v);
+                }
+            }
+            if (distinct.size() > 1) {
+                errors.add("Intra-dump conflicting " + headerName + " declarations in " + d.sourceFileId());
+                intraDumpConflict = true;
+                resolvedPerDump.add(null);
+            } else if (distinct.isEmpty()) {
+                resolvedPerDump.add(null);
+            } else {
+                resolvedPerDump.add(distinct.iterator().next());
+            }
+        }
+        if (intraDumpConflict) {
+            return;
+        }
+        String base = resolvedPerDump.get(0);
+        if (base == null) {
+            errors.add("Missing " + headerName + " header in " + dumps.get(0).sourceFileId());
+            return;
+        }
+        for (int i = 1; i < dumps.size(); i++) {
+            String cur = resolvedPerDump.get(i);
+            if (cur == null) {
+                errors.add("Missing " + headerName + " header in " + dumps.get(i).sourceFileId());
+                return;
+            }
+            if (!base.equals(cur)) {
+                errors.add(headerName + " mismatch between " + dumps.get(0).sourceFileId()
+                        + " and " + dumps.get(i).sourceFileId());
+                return;
+            }
+        }
     }
 
     private record ResidentIdentity(

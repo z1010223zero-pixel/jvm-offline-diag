@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Strongly typed report model matching schemas/jstack-report-v1.json (Draft 2020-12).
+ * Strongly typed report model matching schemas/jstack-report-v1.1.json (Draft 2020-12).
  */
 @JsonInclude(JsonInclude.Include.ALWAYS)
 public record JstackReport(
@@ -26,7 +26,7 @@ public record JstackReport(
         @JsonProperty("evidence") Map<String, EvidenceItem> evidence,
         @JsonProperty("parse_warnings") List<String> parseWarnings
 ) {
-    public static final String SCHEMA_VERSION = "1.0.0";
+    public static final String SCHEMA_VERSION = "1.1.0";
     public static final String TOOL_VERSION = "0.1.0-SNAPSHOT";
     public static final String SOURCE_TYPE = "jstack";
 

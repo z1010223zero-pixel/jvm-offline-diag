@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate CLI JSON outputs against schemas/jstack-report-v1.json using Draft202012Validator."""
+"""Validate CLI JSON outputs against schemas/jstack-report-v1.1.json using Draft202012Validator."""
 import json
 import pathlib
 import sys

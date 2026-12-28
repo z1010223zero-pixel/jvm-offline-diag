@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/z1010223zero-pixel/jvm-offline-diag/schemas/jstack-report-v1.json",
-  "title": "JVM Offline Diag - jstack Report v1",
+  "title": "JVM Offline Diag - jstack Report v1 (Frozen 1.0.0)",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -118,7 +118,6 @@
       "additionalProperties": false,
       "required": [
         "status",
-        "identity_provenance",
         "checks",
         "reason"
       ],
@@ -129,15 +128,6 @@
             "SINGLE_DUMP",
             "COMPARABLE",
             "INCOMPARABLE"
-          ]
-        },
-        "identity_provenance": {
-          "type": "string",
-          "enum": [
-            "SINGLE_DUMP",
-            "EXPLICIT_CAPTURE_IDENTITY",
-            "INFERRED_RESIDENT_CONTINUITY",
-            "UNVERIFIED"
           ]
         },
         "checks": {

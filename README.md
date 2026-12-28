@@ -29,7 +29,8 @@ CP="target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/st
 java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt01_deadlock/dump1.txt
 
 # Validate CLI JSON outputs against JSON Schema (Draft 2020-12)
-python3 scripts/validate_schema.py schemas/jstack-report-v1.json <report.json>
+python3 scripts/validate_schema.py schemas/jstack-report-v1.1.json <report.json>
+python3 scripts/verify_schema_compat.py --v10-schema schemas/jstack-report-v1.json --v11-schema schemas/jstack-report-v1.1.json --v11-sample <report.json>
 ```
 
 ## Explicit Non-Goals
@@ -41,7 +42,8 @@ python3 scripts/validate_schema.py schemas/jstack-report-v1.json <report.json>
 ## Documentation Map
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Deterministic vs. LLM boundary, 3-tier output model, post-prune semantic validation, comparability gate, truncation rules, and security boundaries.
-- [`docs/REVIEW_TRACKER.md`](docs/REVIEW_TRACKER.md) — Audit tracker mapping review items (`R-01`..`R-05`, `DOT-001`..`DOT-003`) and blind tests (`BT-01`..`BT-04`).
+- [`docs/REVIEW_TRACKER.md`](docs/REVIEW_TRACKER.md) — Audit tracker mapping review items (`R-01`..`R-05`, `DOT-001`..`DOT-008`) and blind tests (`BT-01`..`BT-06`).
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) — Phased delivery plan (Phase 1 `jstack` -> Phase 2 JDK 17 Unified G1 -> Phase 3 Folded Flame Graph / `histo` / `bundle`).
-- [`schemas/jstack-report-v1.json`](schemas/jstack-report-v1.json) — Strict JSON Schema (Draft 2020-12) for Phase 1 `jstack` output.
+- [`schemas/jstack-report-v1.1.json`](schemas/jstack-report-v1.1.json) — Active strict JSON Schema (Draft 2020-12, `schema_version: 1.1.0`) for Phase 1 `jstack` output (adds required `comparability.identity_provenance`).
+- [`schemas/jstack-report-v1.json`](schemas/jstack-report-v1.json) — Frozen `1.0.0` JSON Schema kept immutable for backwards-compatibility verification.
 - [`skill/SKILL.md`](skill/SKILL.md) — Minimal Agent Skill instructions for Phase 1.

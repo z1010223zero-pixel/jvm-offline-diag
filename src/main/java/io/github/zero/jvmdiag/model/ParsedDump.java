@@ -14,13 +14,46 @@ public record ParsedDump(
         String dumpTimestampRaw,
         LocalDateTime dumpTimestamp,
         String jvmHeader,
-        String captureSessionId,
+        List<String> jvmInstanceIds,
+        List<String> captureSessionIds,
         int lineCount,
         long byteSize,
         List<ParsedThread> threads,
         List<DeadlockSection> jvmDeadlockSections,
         List<String> parseWarnings
 ) {
+    /**
+     * Backward-compatible constructor for unit tests that do not supply header identity lists.
+     */
+    public ParsedDump(
+            String sourceFileId,
+            String fileHashSha256,
+            String dumpTimestampRaw,
+            LocalDateTime dumpTimestamp,
+            String jvmHeader,
+            String jvmInstanceId,
+            int lineCount,
+            long byteSize,
+            List<ParsedThread> threads,
+            List<DeadlockSection> jvmDeadlockSections,
+            List<String> parseWarnings
+    ) {
+        this(
+                sourceFileId,
+                fileHashSha256,
+                dumpTimestampRaw,
+                dumpTimestamp,
+                jvmHeader,
+                (jvmInstanceId == null || jvmInstanceId.isBlank()) ? List.of() : List.of(jvmInstanceId),
+                List.of(),
+                lineCount,
+                byteSize,
+                threads,
+                jvmDeadlockSections,
+                parseWarnings
+        );
+    }
+
     public record ParsedThread(
             int index,
             String name,

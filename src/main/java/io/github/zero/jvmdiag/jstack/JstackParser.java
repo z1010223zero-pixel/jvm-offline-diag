@@ -29,6 +29,7 @@ import java.util.regex.Pattern;
  * Streaming line-numbered parser for HotSpot JDK 17/21 platform-thread jstack -l dumps.
  * Parses monitors (- locked / - waiting to lock), ownable synchronizers
  * (Locked ownable synchronizers: - <0x...> and - parking to wait for <0x...>),
+ * all leading # jvm_instance_id= and # capture_session= header declarations separately (DOT-002),
  * and multiple independent HotSpot deadlock footer sections (DOT-007).
  */
 public final class JstackParser {
@@ -38,7 +39,8 @@ public final class JstackParser {
 
     private static final DateTimeFormatter TS_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final Pattern TIMESTAMP_LINE = Pattern.compile("^(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})$");
-    private static final Pattern SESSION_HEADER = Pattern.compile("^#\\s*(?:jvm_instance_id|capture_session)\\s*=\\s*(\\S+)\\s*$");
+    private static final Pattern JVM_INSTANCE_HEADER = Pattern.compile("^#\\s*jvm_instance_id\\s*=\\s*(\\S+)\\s*$");
+    private static final Pattern CAPTURE_SESSION_HEADER = Pattern.compile("^#\\s*capture_session\\s*=\\s*(\\S+)\\s*$");
     private static final Pattern THREAD_HEADER = Pattern.compile("^\"([^\"]+)\"\\s+(.*)$");
     private static final Pattern TID_PATTERN = Pattern.compile("\\btid=(0x[0-9a-fA-F]+)\\b");
     private static final Pattern NID_PATTERN = Pattern.compile("\\bnid=(0x[0-9a-fA-F]+|\\d+)\\b");
@@ -93,13 +95,15 @@ public final class JstackParser {
         String dumpTimestampRaw = null;
         LocalDateTime dumpTimestamp = null;
         String jvmHeader = null;
-        String captureSessionId = null;
+        List<String> jvmInstanceIds = new ArrayList<>();
+        List<String> captureSessionIds = new ArrayList<>();
         List<ParsedThread> threads = new ArrayList<>();
         List<DeadlockSection> deadlockSections = new ArrayList<>();
         List<String> warnings = new ArrayList<>();
 
         int lineNo = 0;
         int threadIdx = 0;
+        boolean seenThreadBody = false;
 
         boolean inThread = false;
         boolean inOwnableSync = false;
@@ -139,14 +143,20 @@ public final class JstackParser {
                             "File " + sourceFileId + " line count exceeds limit " + maxLines);
                 }
 
-                if (captureSessionId == null && lineNo <= 5) {
-                    Matcher sm = SESSION_HEADER.matcher(line.trim());
-                    if (sm.matches()) {
-                        captureSessionId = sm.group(1);
+                if (!seenThreadBody && lineNo <= 20) {
+                    String trimmedHeader = line.trim();
+                    Matcher jm = JVM_INSTANCE_HEADER.matcher(trimmedHeader);
+                    if (jm.matches()) {
+                        jvmInstanceIds.add(jm.group(1));
+                        continue;
+                    }
+                    Matcher cm = CAPTURE_SESSION_HEADER.matcher(trimmedHeader);
+                    if (cm.matches()) {
+                        captureSessionIds.add(cm.group(1));
                         continue;
                     }
                 }
-                if (dumpTimestampRaw == null && lineNo <= 6) {
+                if (dumpTimestampRaw == null && !seenThreadBody && lineNo <= 20) {
                     Matcher tsM = TIMESTAMP_LINE.matcher(line.trim());
                     if (tsM.matches()) {
                         dumpTimestampRaw = tsM.group(1);
@@ -158,13 +168,14 @@ public final class JstackParser {
                         continue;
                     }
                 }
-                if (jvmHeader == null && lineNo <= 10 && line.startsWith("Full thread dump ")) {
+                if (jvmHeader == null && !seenThreadBody && lineNo <= 24 && line.startsWith("Full thread dump ")) {
                     jvmHeader = line.trim();
                     continue;
                 }
 
                 if (line.startsWith("Found one Java-level deadlock:")
                         || (line.startsWith("Found ") && line.contains("Java-level deadlock"))) {
+                    seenThreadBody = true;
                     if (inThread) {
                         threads.add(new ParsedThread(
                                 threadIdx++, curName, curTid, curNid, curState,
@@ -240,6 +251,7 @@ public final class JstackParser {
 
                 Matcher th = THREAD_HEADER.matcher(line);
                 if (th.matches() && (line.contains("tid=") || line.contains("nid=") || line.contains("prio="))) {
+                    seenThreadBody = true;
                     if (inThread) {
                         threads.add(new ParsedThread(
                                 threadIdx++, curName, curTid, curNid, curState,
@@ -356,7 +368,8 @@ public final class JstackParser {
                 dumpTimestampRaw,
                 dumpTimestamp,
                 jvmHeader,
-                captureSessionId,
+                List.copyOf(jvmInstanceIds),
+                List.copyOf(captureSessionIds),
                 lineNo,
                 byteSize,
                 threads,

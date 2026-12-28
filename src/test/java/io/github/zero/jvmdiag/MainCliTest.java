@@ -47,7 +47,7 @@ class MainCliTest {
         assertEquals(0, rc);
         assertEquals("", err.toString(StandardCharsets.UTF_8));
         JsonNode root = mapper.readTree(out.toString(StandardCharsets.UTF_8));
-        assertEquals("1.0.0", root.get("schema_version").asText());
+        assertEquals("1.1.0", root.get("schema_version").asText());
         assertEquals(1, root.get("confirmed_facts").size());
     }
 

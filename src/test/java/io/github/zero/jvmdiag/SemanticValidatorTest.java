@@ -34,7 +34,7 @@ class SemanticValidatorTest {
         ConfirmedFact fact = new ConfirmedFact("JVM_REPORTED_DEADLOCK", "Deadlock", Map.of(), List.of("ev-d1-t1"));
         Summary summary = new Summary(Map.of("d1", 10), Map.of("BLOCKED", 2), List.of(), List.of());
         return new JstackReport(
-                "1.0.0", "0.1.0-SNAPSHOT", "jstack", true, false, null,
+                JstackReport.SCHEMA_VERSION, JstackReport.TOOL_VERSION, "jstack", true, false, null,
                 List.of(in),
                 new Comparability("SINGLE_DUMP", "SINGLE_DUMP", List.of(), null),
                 List.of(fact),
