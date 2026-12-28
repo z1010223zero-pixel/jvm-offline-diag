@@ -8,7 +8,7 @@
 - Implemented streaming `JstackParser`, `Redactor`, `ComparabilityChecker` (DOT-002), `LockAnalyzer`, `ThreadPoolAnalyzer`, `BudgetPruner` (DOT-003), and post-prune `SemanticValidator` (DOT-001 & DOT-003).
 - Added real HotSpot JDK 17 `FixtureGenerator` and frozen fixtures for `BT-01` .. `BT-04` (including `BT-02` independent task-completion `ground_truth.json`).
 - Added GitHub Actions CI workflow (`.github/workflows/ci.yml`) running `mvn test` and Python `Draft202012Validator` (`scripts/validate_schema.py`).
-- **Completed in Phase 1**: Independent audit verification of `DOT-001`..`DOT-009` and Issues `#1`..`#5` (Audit 008–010 @ `7015dea`..`4e68d2c`), pinned TDA 3.2 baseline comparison (`docs/TDA_3_2_BASELINE.md`), and live HotSpot JDK 21 platform-thread CI verification (`jdk21-platform-thread-verify` job covering `BT-01`..`BT-06`, stripped-footer `ReentrantLock` cycle, 2+3 dual deadlock, and `ThreadMXBean` ground truth).
+- **Completed in Phase 1**: Independent audit verification of `DOT-001`..`DOT-010` and Issues `#1`..`#5` (Audit 008–012 @ `7015dea`..`d767705`), pinned TDA 3.2 baseline comparison (`docs/TDA_3_2_BASELINE.md`), and live HotSpot JDK 21 platform-thread CI verification (`jdk21-platform-thread-verify` job covering `BT-01`..`BT-06`, stripped-footer `ReentrantLock` cycle, 2+3 dual deadlock, `ThreadMXBean` edge-reconstructed ground truth, and redacted CI verification bundle artifact upload).
 - **Remaining before Phase 2**: Authorized live Coding Agent end-to-end validation per [`docs/AGENT_E2E_PROTOCOL.md`](AGENT_E2E_PROTOCOL.md) (Phase 2 Unified G1 GC remains gated until this completes).
 
 ## Phase 2: HotSpot JDK 17 Unified G1 GC Analyzer

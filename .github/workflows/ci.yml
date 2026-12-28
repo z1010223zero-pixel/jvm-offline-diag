@@ -101,3 +101,17 @@ jobs:
           java -cp "$CP" io.github.zero.jvmdiag.Main jstack /tmp/jdk21-fixtures/bt06/dump1.txt > /tmp/jdk21-out/bt06.json
           python3 scripts/validate_schema.py schemas/jstack-report-v1.1.json /tmp/jdk21-out/*.json
           python3 scripts/verify_jdk21_live.py --fixtures-dir /tmp/jdk21-fixtures --out-dir /tmp/jdk21-out --expected-major 21 --include-extended
+          mkdir -p /tmp/jdk21-evidence-bundle/reports /tmp/jdk21-evidence-bundle/ground-truth
+          cp /tmp/jdk21-out/*.json /tmp/jdk21-evidence-bundle/reports/
+          cp /tmp/jdk21-fixtures/bt02/ground_truth.json /tmp/jdk21-evidence-bundle/ground-truth/bt02_ground_truth.json
+          cp /tmp/jdk21-fixtures/bt01/mxbean_ground_truth.json /tmp/jdk21-evidence-bundle/ground-truth/bt01_mxbean_ground_truth.json
+          cp /tmp/jdk21-fixtures/bt05/mxbean_ground_truth.json /tmp/jdk21-evidence-bundle/ground-truth/bt05_mxbean_ground_truth.json
+          cp /tmp/jdk21-fixtures/bt06/mxbean_ground_truth.json /tmp/jdk21-evidence-bundle/ground-truth/bt06_mxbean_ground_truth.json
+          (cd /tmp/jdk21-fixtures && sha256sum bt01/dump1.txt bt02/dump*.txt bt03/dump*.txt bt04/jvm_*_dump1.txt bt05/dump1.txt bt05/dump1_no_footer.txt bt06/dump1.txt) > /tmp/jdk21-evidence-bundle/raw_dumps_manifest.sha256
+
+      - name: Upload redacted JDK 21 verification reports, ground truth, and raw SHA-256 manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: jdk21-platform-thread-verification-bundle
+          path: /tmp/jdk21-evidence-bundle
+          retention-days: 14
