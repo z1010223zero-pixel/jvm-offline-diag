@@ -10,8 +10,12 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -25,7 +29,8 @@ import java.util.concurrent.locks.ReentrantLock;
 /**
  * Generates real HotSpot JDK 17/21 jstack -l fixtures for Phase 1 blind tests (BT-01 .. BT-06).
  * Uses real platform threads and captures live jstack -l output via ProcessBuilder, plus
- * independent ThreadMXBean ground truth for deadlock cases and per-worker task completion ground truth for BT-02.
+ * independent ThreadMXBean ground truth (including threadId -> lockOwnerId wait edges and
+ * independently reconstructed deadlock cycles) and per-worker task completion ground truth for BT-02.
  */
 public class FixtureGenerator {
 
@@ -64,12 +69,22 @@ public class FixtureGenerator {
         return output;
     }
 
-    private static List<String> waitForMxBeanDeadlock(int expectedCount) throws InterruptedException {
+    private static ThreadInfo[] waitForMxBeanDeadlockInfos(int expectedCount) throws InterruptedException {
         ThreadMXBean mx = ManagementFactory.getThreadMXBean();
         for (int attempt = 0; attempt < 50; attempt++) {
             long[] ids = mx.findDeadlockedThreads();
             if (ids != null && ids.length >= expectedCount) {
-                return resolveSortedNames(mx, ids);
+                ThreadInfo[] infos = mx.getThreadInfo(ids, false, false);
+                boolean allHaveOwner = true;
+                for (ThreadInfo ti : infos) {
+                    if (ti == null || ti.getLockOwnerId() <= 0) {
+                        allHaveOwner = false;
+                        break;
+                    }
+                }
+                if (allHaveOwner) {
+                    return infos;
+                }
             }
             Thread.sleep(100);
         }
@@ -94,16 +109,89 @@ public class FixtureGenerator {
         return names;
     }
 
+    private static List<List<String>> reconstructCyclesFromMxBean(ThreadInfo[] infos) {
+        Map<Long, Long> ownerByThreadId = new HashMap<>();
+        Map<Long, String> nameByThreadId = new HashMap<>();
+        for (ThreadInfo ti : infos) {
+            if (ti != null) {
+                ownerByThreadId.put(ti.getThreadId(), ti.getLockOwnerId());
+                nameByThreadId.put(ti.getThreadId(), ti.getThreadName());
+            }
+        }
+        Set<Long> globalVisited = new HashSet<>();
+        List<List<String>> cycles = new ArrayList<>();
+        for (Long startId : ownerByThreadId.keySet()) {
+            if (globalVisited.contains(startId)) {
+                continue;
+            }
+            Map<Long, Integer> pathIndex = new HashMap<>();
+            List<Long> path = new ArrayList<>();
+            Long curr = startId;
+            while (curr != null && ownerByThreadId.containsKey(curr) && !globalVisited.contains(curr)) {
+                if (pathIndex.containsKey(curr)) {
+                    int cycleStart = pathIndex.get(curr);
+                    List<String> cycleNames = new ArrayList<>();
+                    for (int i = cycleStart; i < path.size(); i++) {
+                        cycleNames.add(nameByThreadId.get(path.get(i)));
+                    }
+                    Collections.sort(cycleNames);
+                    cycles.add(cycleNames);
+                    break;
+                }
+                pathIndex.put(curr, path.size());
+                path.add(curr);
+                curr = ownerByThreadId.get(curr);
+            }
+            globalVisited.addAll(path);
+        }
+        cycles.sort(Comparator.comparing(c -> String.join(",", c)));
+        return cycles;
+    }
+
     private static void writeMxBeanGroundTruth(
             Path outDir,
             String scenario,
-            List<String> deadlockedThreads,
+            ThreadInfo[] deadlockedInfos,
             List<String> monitorDeadlockedThreads
     ) throws IOException {
+        List<ThreadInfo> sortedInfos = new ArrayList<>();
+        List<String> deadlockedNames = new ArrayList<>();
+        for (ThreadInfo ti : deadlockedInfos) {
+            if (ti != null) {
+                sortedInfos.add(ti);
+                deadlockedNames.add(ti.getThreadName());
+            }
+        }
+        sortedInfos.sort(Comparator.comparing(ThreadInfo::getThreadName));
+        Collections.sort(deadlockedNames);
+
+        List<List<String>> independentCycles = reconstructCyclesFromMxBean(deadlockedInfos);
+
+        StringBuilder edgesJson = new StringBuilder("[");
+        for (int i = 0; i < sortedInfos.size(); i++) {
+            ThreadInfo ti = sortedInfos.get(i);
+            if (i > 0) edgesJson.append(", ");
+            edgesJson.append("{\"thread_id\": ").append(ti.getThreadId())
+                    .append(", \"thread_name\": \"").append(ti.getThreadName())
+                    .append("\", \"lock_owner_id\": ").append(ti.getLockOwnerId())
+                    .append(", \"lock_owner_name\": \"").append(ti.getLockOwnerName())
+                    .append("\"}");
+        }
+        edgesJson.append("]");
+
+        StringBuilder cyclesJson = new StringBuilder("[");
+        for (int i = 0; i < independentCycles.size(); i++) {
+            if (i > 0) cyclesJson.append(", ");
+            cyclesJson.append(toJsonArray(independentCycles.get(i)));
+        }
+        cyclesJson.append("]");
+
         String json = "{\n"
                 + "  \"scenario\": \"" + scenario + "\",\n"
-                + "  \"mxbean_deadlocked_threads\": " + toJsonArray(deadlockedThreads) + ",\n"
+                + "  \"mxbean_deadlocked_threads\": " + toJsonArray(deadlockedNames) + ",\n"
                 + "  \"mxbean_monitor_deadlocked_threads\": " + toJsonArray(monitorDeadlockedThreads) + ",\n"
+                + "  \"mxbean_wait_edges\": " + edgesJson + ",\n"
+                + "  \"mxbean_independent_cycles\": " + cyclesJson + ",\n"
                 + "  \"captured_utc\": \"" + Instant.now() + "\"\n"
                 + "}\n";
         Files.writeString(outDir.resolve("mxbean_ground_truth.json"), json, StandardCharsets.UTF_8);
@@ -149,11 +237,11 @@ public class FixtureGenerator {
         t1.start();
         t2.start();
         bothAcquiredFirst.await(5, TimeUnit.SECONDS);
-        List<String> deadlocked = waitForMxBeanDeadlock(2);
+        ThreadInfo[] deadlockedInfos = waitForMxBeanDeadlockInfos(2);
         ThreadMXBean mx = ManagementFactory.getThreadMXBean();
         List<String> monitorDeadlocked = resolveSortedNames(mx, mx.findMonitorDeadlockedThreads());
 
-        writeMxBeanGroundTruth(outDir, "bt01_monitor_deadlock_2_threads", deadlocked, monitorDeadlocked);
+        writeMxBeanGroundTruth(outDir, "bt01_monitor_deadlock_2_threads", deadlockedInfos, monitorDeadlocked);
         captureJstack(outDir.resolve("dump1.txt"));
         System.exit(0);
     }
@@ -361,11 +449,11 @@ public class FixtureGenerator {
         t1.start();
         t2.start();
         bothAcquiredFirst.await(5, TimeUnit.SECONDS);
-        List<String> deadlocked = waitForMxBeanDeadlock(2);
+        ThreadInfo[] deadlockedInfos = waitForMxBeanDeadlockInfos(2);
         ThreadMXBean mx = ManagementFactory.getThreadMXBean();
         List<String> monitorDeadlocked = resolveSortedNames(mx, mx.findMonitorDeadlockedThreads());
 
-        writeMxBeanGroundTruth(outDir, "bt05_reentrant_lock_deadlock_2_threads", deadlocked, monitorDeadlocked);
+        writeMxBeanGroundTruth(outDir, "bt05_reentrant_lock_deadlock_2_threads", deadlockedInfos, monitorDeadlocked);
         String raw = captureJstack(outDir.resolve("dump1.txt"));
         int footerIdx = raw.indexOf("Found one Java-level deadlock:");
         if (footerIdx <= 0) {
@@ -378,7 +466,7 @@ public class FixtureGenerator {
     /**
      * BT-06: Real HotSpot 2+3 dual independent monitor deadlock cycles
      * (cycle1-alpha <-> cycle1-beta AND cycle2-gamma -> cycle2-delta -> cycle2-epsilon -> cycle2-gamma)
-     * verified against ThreadMXBean.findDeadlockedThreads() (5 threads total).
+     * verified against ThreadMXBean.findDeadlockedThreads() (5 threads total) with threadId -> lockOwnerId edges.
      */
     private static void runBt06DualDeadlock2Plus3(Path outDir) throws Exception {
         Object a1 = new Object();
@@ -453,11 +541,11 @@ public class FixtureGenerator {
         cycle1Ready.await(5, TimeUnit.SECONDS);
         cycle2Ready.await(5, TimeUnit.SECONDS);
 
-        List<String> deadlocked = waitForMxBeanDeadlock(5);
+        ThreadInfo[] deadlockedInfos = waitForMxBeanDeadlockInfos(5);
         ThreadMXBean mx = ManagementFactory.getThreadMXBean();
         List<String> monitorDeadlocked = resolveSortedNames(mx, mx.findMonitorDeadlockedThreads());
 
-        writeMxBeanGroundTruth(outDir, "bt06_dual_independent_deadlock_2_plus_3", deadlocked, monitorDeadlocked);
+        writeMxBeanGroundTruth(outDir, "bt06_dual_independent_deadlock_2_plus_3", deadlockedInfos, monitorDeadlocked);
         captureJstack(outDir.resolve("dump1.txt"));
         System.exit(0);
     }

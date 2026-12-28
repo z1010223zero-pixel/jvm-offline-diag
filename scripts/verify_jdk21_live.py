@@ -5,6 +5,7 @@ import argparse
 import copy
 import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,8 @@ EXPECTED_COMPARABLE_CHECKS = {
     "TIME_WINDOW_WITHIN_LIMIT",
     "RESIDENT_THREAD_CONTINUITY",
 }
+REDACTED_TOKEN_RE = re.compile(r"\[REDACTED_[A-Z0-9_]+\]")
+TRUNCATION_LINE_RE = re.compile(r"^\.\.\. \(\d+ more lines\)$")
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -50,6 +53,48 @@ def inspect_raw_dump(dump_path: Path) -> dict[str, Any]:
         "line_count": len(lines),
         "lines": lines,
     }
+
+
+def excerpt_line_matches_raw(excerpt_line: str, raw_line: str) -> bool:
+    if "[REDACTED_" not in excerpt_line:
+        return excerpt_line == raw_line
+    parts = REDACTED_TOKEN_RE.split(excerpt_line)
+    if len(parts) <= 1:
+        return excerpt_line == raw_line
+    pattern = "^" + ".+?".join(re.escape(p) for p in parts) + "$"
+    return re.match(pattern, raw_line) is not None
+
+
+def reconstruct_cycles_from_mxbean_edges(edges: list[dict[str, Any]]) -> list[frozenset[str]]:
+    owner_by_tid: dict[int, int] = {}
+    name_by_tid: dict[int, str] = {}
+    for e in edges:
+        tid = e.get("thread_id")
+        oid = e.get("lock_owner_id")
+        tname = e.get("thread_name")
+        if isinstance(tid, int) and isinstance(oid, int) and isinstance(tname, str):
+            owner_by_tid[tid] = oid
+            name_by_tid[tid] = tname
+
+    global_visited: set[int] = set()
+    cycles: list[frozenset[str]] = []
+    for start_tid in sorted(owner_by_tid.keys()):
+        if start_tid in global_visited:
+            continue
+        path_idx: dict[int, int] = {}
+        path: list[int] = []
+        curr: int | None = start_tid
+        while curr is not None and curr in owner_by_tid and curr not in global_visited:
+            if curr in path_idx:
+                cyc_start = path_idx[curr]
+                cyc_names = frozenset(name_by_tid[t] for t in path[cyc_start:])
+                cycles.append(cyc_names)
+                break
+            path_idx[curr] = len(path)
+            path.append(curr)
+            curr = owner_by_tid.get(curr)
+        global_visited.update(path)
+    return cycles
 
 
 def check_evidence_refs(
@@ -95,15 +140,65 @@ def check_evidence_refs(
                 )
             elif sfid in raw_by_id and raw_by_id[sfid].get("lines"):
                 raw_lines = raw_by_id[sfid]["lines"]
-                raw_first_line = raw_lines[rng[0] - 1]
                 excerpt = ev.get("excerpt") or ""
-                excerpt_first_line = excerpt.splitlines()[0] if excerpt else ""
-                if "[REDACTED_" not in excerpt_first_line and excerpt_first_line != raw_first_line:
-                    errors.append(
-                        f"{context}: evidence {eid!r} line {rng[0]} mismatch: excerpt={excerpt_first_line!r} != raw={raw_first_line!r}"
-                    )
+                ex_lines = excerpt.splitlines()
+                if not ex_lines:
+                    errors.append(f"{context}: evidence {eid!r} has empty excerpt")
+                else:
+                    raw_slice = raw_lines[rng[0] - 1 : rng[1]]
+                    if not raw_slice or not excerpt_line_matches_raw(ex_lines[0], raw_slice[0]):
+                        errors.append(
+                            f"{context}: evidence {eid!r} line {rng[0]} start fidelity mismatch: excerpt={ex_lines[0]!r} vs raw={raw_slice[0] if raw_slice else None!r}"
+                        )
+                    else:
+                        ex_non_empty = []
+                        for ex_line in ex_lines:
+                            if TRUNCATION_LINE_RE.match(ex_line):
+                                break
+                            if ex_line.strip():
+                                ex_non_empty.append(ex_line)
+                        raw_non_empty = [rl for rl in raw_slice if rl.strip()]
+                        if len(ex_non_empty) > len(raw_non_empty):
+                            errors.append(
+                                f"{context}: evidence {eid!r} has more non-empty excerpt lines ({len(ex_non_empty)}) than raw_line_range {rng} ({len(raw_non_empty)})"
+                            )
+                        else:
+                            for idx_ne, (ex_line, raw_line) in enumerate(zip(ex_non_empty, raw_non_empty)):
+                                if not excerpt_line_matches_raw(ex_line, raw_line):
+                                    errors.append(
+                                        f"{context}: evidence {eid!r} non-empty line #{idx_ne + 1} in {rng} fidelity mismatch: excerpt={ex_line!r} vs raw={raw_line!r}"
+                                    )
+                                    break
         resolved.append(ev)
     return resolved
+
+
+def verify_mxbean_cycles(
+    case_name: str,
+    gt: dict[str, Any] | None,
+    expected_cycles: set[frozenset[str]],
+    errors: list[str],
+) -> set[frozenset[str]]:
+    if not gt:
+        errors.append(f"{case_name}: missing mxbean_ground_truth.json")
+        return set()
+    edges = gt.get("mxbean_wait_edges")
+    if not isinstance(edges, list) or not edges:
+        errors.append(f"{case_name}.mxbean: missing non-empty mxbean_wait_edges")
+        return set()
+    reconstructed = set(reconstruct_cycles_from_mxbean_edges(edges))
+    declared = {frozenset(c) for c in gt.get("mxbean_independent_cycles", [])}
+    if reconstructed != declared:
+        errors.append(
+            f"{case_name}.mxbean: reconstructed wait-edge cycles {sorted(sorted(c) for c in reconstructed)} "
+            f"!= declared mxbean_independent_cycles {sorted(sorted(c) for c in declared)}"
+        )
+    if reconstructed != expected_cycles:
+        errors.append(
+            f"{case_name}.mxbean: reconstructed cycles {sorted(sorted(c) for c in reconstructed)} "
+            f"!= expected {sorted(sorted(c) for c in expected_cycles)}"
+        )
+    return reconstructed
 
 
 def verify_all(
@@ -169,7 +264,7 @@ def verify_all(
                         f"{name}.inputs[{idx-1}]: line_count mismatch ({inp.get('line_count')} != {meta.get('line_count')})"
                     )
 
-    # 2. BT-01: Single-dump real monitor deadlock with exact members, raw-line-verified evidence, optional MXBean GT
+    # 2. BT-01: Single-dump real monitor deadlock with exact members, multi-line raw fidelity, optional MXBean GT
     if "bt01" in reports:
         r = reports["bt01"]
         if r["comparability"]["status"] != "SINGLE_DUMP":
@@ -201,18 +296,16 @@ def verify_all(
             ev_threads = {ev.get("thread_name") for ev in resolved if ev.get("thread_name")}
             if not has_footer:
                 errors.append("bt01: deadlock evidence missing JVM deadlock footer excerpt")
-            if not EXPECTED_BT01_THREADS.issubset(ev_threads):
+            if ev_threads != EXPECTED_BT01_THREADS:
                 errors.append(
-                    f"bt01: deadlock evidence missing thread stack attribution for {sorted(EXPECTED_BT01_THREADS - ev_threads)}"
+                    f"bt01: deadlock evidence thread stack attribution mismatch: expected {sorted(EXPECTED_BT01_THREADS)}, got {sorted(ev_threads)}"
                 )
             if include_extended:
-                gt = mxbean_gt_by_case.get("bt01")
-                if not gt:
-                    errors.append("bt01: missing mxbean_ground_truth.json")
-                elif set(gt.get("mxbean_deadlocked_threads", [])) != involved:
-                    errors.append(
-                        f"bt01: MXBean deadlocked threads {gt.get('mxbean_deadlocked_threads')} != report {sorted(involved)}"
-                    )
+                mx_cycles = verify_mxbean_cycles(
+                    "bt01", mxbean_gt_by_case.get("bt01"), {frozenset(EXPECTED_BT01_THREADS)}, errors
+                )
+                if mx_cycles and {frozenset(involved)} != mx_cycles:
+                    errors.append(f"bt01: report cycle {sorted(involved)} != MXBean reconstructed cycles {mx_cycles}")
 
     # 3. BT-02: Healthy idle pool with per-worker monotonic ground truth & idle signal provenance
     if bt02_ground_truth is None:
@@ -384,20 +477,14 @@ def verify_all(
         elif not refusals[0].get("reason") or not refusals[0].get("missing_evidence"):
             errors.append("bt04: INCOMPARABLE_DUMPS refusal missing reason or missing_evidence")
 
-    # 6. Extended live checks: BT-05 (ReentrantLock with & without footer) + BT-06 (2+3 dual cycle) + MXBean GT
+    # 6. Extended live checks: BT-05 (ReentrantLock with & without footer) + BT-06 (2+3 dual cycle) + MXBean edge cycles
     if include_extended:
         gt5 = mxbean_gt_by_case.get("bt05")
-        if not gt5:
-            errors.append("bt05: missing mxbean_ground_truth.json")
-        else:
-            if set(gt5.get("mxbean_deadlocked_threads", [])) != EXPECTED_BT05_THREADS:
-                errors.append(
-                    f"bt05.mxbean: expected deadlocked {sorted(EXPECTED_BT05_THREADS)}, got {gt5.get('mxbean_deadlocked_threads')}"
-                )
-            if gt5.get("mxbean_monitor_deadlocked_threads"):
-                errors.append(
-                    f"bt05.mxbean: expected empty monitor_deadlocked_threads (pure ReentrantLock), got {gt5.get('mxbean_monitor_deadlocked_threads')}"
-                )
+        mx5_cycles = verify_mxbean_cycles("bt05", gt5, {frozenset(EXPECTED_BT05_THREADS)}, errors)
+        if gt5 and gt5.get("mxbean_monitor_deadlocked_threads"):
+            errors.append(
+                f"bt05.mxbean: expected empty monitor_deadlocked_threads (pure ReentrantLock), got {gt5.get('mxbean_monitor_deadlocked_threads')}"
+            )
 
         if "bt05" in reports:
             r = reports["bt05"]
@@ -405,12 +492,15 @@ def verify_all(
             if len(facts) != 1 or facts[0].get("code") != "JVM_REPORTED_DEADLOCK":
                 errors.append(f"bt05: expected 1 JVM_REPORTED_DEADLOCK, got {facts}")
             else:
-                involved = set(facts[0].get("details", {}).get("involved_threads", []))
-                if involved != EXPECTED_BT05_THREADS:
-                    errors.append(f"bt05: expected involved_threads={sorted(EXPECTED_BT05_THREADS)}, got {sorted(involved)}")
-                check_evidence_refs(
+                involved = frozenset(facts[0].get("details", {}).get("involved_threads", []))
+                if mx5_cycles and {involved} != mx5_cycles:
+                    errors.append(f"bt05: report cycle {sorted(involved)} != MXBean reconstructed cycles {mx5_cycles}")
+                resolved = check_evidence_refs(
                     r, facts[0].get("evidence_ids", []), "bt05.confirmed_facts[0]", errors, raw_meta_by_case.get("bt05")
                 )
+                ev_threads = {ev.get("thread_name") for ev in resolved if ev.get("thread_name")}
+                if ev_threads != EXPECTED_BT05_THREADS:
+                    errors.append(f"bt05: evidence thread attribution mismatch: {sorted(ev_threads)}")
 
         if "bt05_no_footer" in reports:
             r = reports["bt05_no_footer"]
@@ -419,7 +509,7 @@ def verify_all(
                 errors.append(f"bt05_no_footer: expected 1 VERIFIED_LOCK_CYCLE, got {facts}")
             else:
                 det = facts[0].get("details", {})
-                if set(det.get("cycle_threads", [])) != EXPECTED_BT05_THREADS:
+                if frozenset(det.get("cycle_threads", [])) != frozenset(EXPECTED_BT05_THREADS):
                     errors.append(
                         f"bt05_no_footer: expected cycle_threads={sorted(EXPECTED_BT05_THREADS)}, got {det.get('cycle_threads')}"
                     )
@@ -427,21 +517,20 @@ def verify_all(
                     errors.append(
                         f"bt05_no_footer: expected lock_edge_types=['ownable_synchronizer'], got {det.get('lock_edge_types')!r}"
                     )
-                check_evidence_refs(
+                resolved = check_evidence_refs(
                     r,
                     facts[0].get("evidence_ids", []),
                     "bt05_no_footer.confirmed_facts[0]",
                     errors,
                     raw_meta_by_case.get("bt05_no_footer"),
                 )
+                ev_threads = {ev.get("thread_name") for ev in resolved if ev.get("thread_name")}
+                if ev_threads != EXPECTED_BT05_THREADS:
+                    errors.append(f"bt05_no_footer: evidence thread attribution mismatch: {sorted(ev_threads)}")
 
         gt6 = mxbean_gt_by_case.get("bt06")
-        if not gt6:
-            errors.append("bt06: missing mxbean_ground_truth.json")
-        elif set(gt6.get("mxbean_deadlocked_threads", [])) != EXPECTED_BT06_ALL:
-            errors.append(
-                f"bt06.mxbean: expected 5 deadlocked threads {sorted(EXPECTED_BT06_ALL)}, got {gt6.get('mxbean_deadlocked_threads')}"
-            )
+        expected_bt6_cycles = {frozenset(EXPECTED_BT06_CYCLE1), frozenset(EXPECTED_BT06_CYCLE2)}
+        mx6_cycles = verify_mxbean_cycles("bt06", gt6, expected_bt6_cycles, errors)
 
         if "bt06" in reports:
             r = reports["bt06"]
@@ -449,20 +538,45 @@ def verify_all(
             if len(facts) != 2 or not all(f.get("code") == "JVM_REPORTED_DEADLOCK" for f in facts):
                 errors.append(f"bt06: expected 2 independent JVM_REPORTED_DEADLOCK facts, got {facts}")
             else:
-                cycles = [set(f.get("details", {}).get("involved_threads", [])) for f in facts]
-                if {frozenset(c) for c in cycles} != {frozenset(EXPECTED_BT06_CYCLE1), frozenset(EXPECTED_BT06_CYCLE2)}:
-                    errors.append(f"bt06: expected 2+3 cycles {sorted(EXPECTED_BT06_CYCLE1)} and {sorted(EXPECTED_BT06_CYCLE2)}, got {cycles}")
+                report_cycles = [frozenset(f.get("details", {}).get("involved_threads", [])) for f in facts]
+                if set(report_cycles) != expected_bt6_cycles or (mx6_cycles and set(report_cycles) != mx6_cycles):
+                    errors.append(
+                        f"bt06: report cycles {[sorted(c) for c in report_cycles]} != MXBean cycles {sorted(sorted(c) for c in mx6_cycles)}"
+                    )
+                bt6_raw_lines = raw_meta_by_case.get("bt06", [{}])[0].get("lines", [])
                 footer_ranges = []
                 for idx, fact in enumerate(facts):
+                    involved = set(fact.get("details", {}).get("involved_threads", []))
+                    other_threads = EXPECTED_BT06_ALL - involved
                     resolved = check_evidence_refs(
                         r, fact.get("evidence_ids", []), f"bt06.confirmed_facts[{idx}]", errors, raw_meta_by_case.get("bt06")
                     )
-                    for ev in resolved:
-                        if "Found one Java-level deadlock:" in (ev.get("excerpt") or ""):
-                            footer_ranges.append(tuple(ev["raw_line_range"]))
-                if len(footer_ranges) != 2:
-                    errors.append(f"bt06: expected 2 distinct footer evidence ranges, got {footer_ranges}")
-                else:
+                    # Per-fact thread-stack attribution: must match THIS fact's cycle exactly
+                    ev_threads = {ev.get("thread_name") for ev in resolved if ev.get("thread_name")}
+                    if ev_threads != involved:
+                        errors.append(
+                            f"bt06.confirmed_facts[{idx}]: thread evidence {sorted(ev_threads)} != fact involved_threads {sorted(involved)}"
+                        )
+                    # Per-fact raw footer slice attribution: must contain THIS fact's threads and ZERO other-cycle threads
+                    fact_footers = [ev for ev in resolved if "Found one Java-level deadlock:" in (ev.get("excerpt") or "")]
+                    if len(fact_footers) != 1:
+                        errors.append(f"bt06.confirmed_facts[{idx}]: expected exactly 1 footer evidence, got {len(fact_footers)}")
+                    else:
+                        f_rng = fact_footers[0]["raw_line_range"]
+                        footer_ranges.append(tuple(f_rng))
+                        if bt6_raw_lines and 1 <= f_rng[0] <= f_rng[1] <= len(bt6_raw_lines):
+                            footer_slice = "\n".join(bt6_raw_lines[f_rng[0] - 1 : f_rng[1]])
+                            for tname in sorted(involved):
+                                if f'"{tname}"' not in footer_slice:
+                                    errors.append(
+                                        f"bt06.confirmed_facts[{idx}]: raw footer slice {f_rng} missing involved thread {tname!r}"
+                                    )
+                            for other in sorted(other_threads):
+                                if f'"{other}"' in footer_slice:
+                                    errors.append(
+                                        f"bt06.confirmed_facts[{idx}]: raw footer slice {f_rng} leaked other-cycle thread {other!r}"
+                                    )
+                if len(footer_ranges) == 2:
                     r1, r2 = sorted(footer_ranges)
                     if r1[1] >= r2[0]:
                         errors.append(f"bt06: dual deadlock footer line ranges overlap: {r1} vs {r2}")
@@ -517,39 +631,47 @@ def run_mutation_negative_tests(
     del reps["bt01"]["evidence"][first_eid]
     assert_rejected("bt01_missing_evidence_entry", raw_meta_by_case, reps, bt02_ground_truth)
 
-    # M5: BT-02 dropped all idle signals
+    # M5: BT-01 corrupted line 2 of multi-line evidence excerpt (while line 1 stays intact)
+    reps = copy.deepcopy(reports)
+    first_eid = reps["bt01"]["confirmed_facts"][0]["evidence_ids"][0]
+    ex_lines = reps["bt01"]["evidence"][first_eid]["excerpt"].splitlines()
+    ex_lines[1] = "CORRUPTED_SECOND_LINE"
+    reps["bt01"]["evidence"][first_eid]["excerpt"] = "\n".join(ex_lines)
+    assert_rejected("bt01_corrupted_multiline_excerpt", raw_meta_by_case, reps, bt02_ground_truth)
+
+    # M6: BT-02 dropped all idle signals
     reps = copy.deepcopy(reports)
     reps["bt02"]["signals"] = []
     assert_rejected("bt02_dropped_idle_signals", raw_meta_by_case, reps, bt02_ground_truth)
 
-    # M6: BT-02 missing worker in idle pool count
+    # M7: BT-02 missing worker in idle pool count
     reps = copy.deepcopy(reports)
     reps["bt02"]["signals"][0]["details"]["thread_count"] = 3
     assert_rejected("bt02_wrong_worker_count", raw_meta_by_case, reps, bt02_ground_truth)
 
-    # M7: BT-02 non-monotonic per-worker ground truth (preserving exact dump2 sum to isolate per-worker check)
+    # M8: BT-02 non-monotonic per-worker ground truth (preserving exact dump2 sum to isolate per-worker check)
     gt = copy.deepcopy(bt02_ground_truth)
     delta = gt["per_worker_completed_at_dump2"]["contract-parse-4"] - gt["per_worker_completed_at_dump1"]["contract-parse-4"]
     gt["per_worker_completed_at_dump2"]["contract-parse-4"] -= delta
     gt["per_worker_completed_at_dump2"]["contract-parse-3"] += delta
     assert_rejected("bt02_non_monotonic_ground_truth_sum_preserved", raw_meta_by_case, reports, gt)
 
-    # M8: BT-02 false certain provenance on inferred continuity
+    # M9: BT-02 false certain provenance on inferred continuity
     reps = copy.deepcopy(reports)
     reps["bt02"]["signals"][0]["details"]["same_jvm_provenance_certain"] = True
     assert_rejected("bt02_false_certain_provenance", raw_meta_by_case, reps, bt02_ground_truth)
 
-    # M9: BT-03 false confirmed fact alongside signal/refusal
+    # M10: BT-03 false confirmed fact alongside signal/refusal
     reps = copy.deepcopy(reports)
     reps["bt03"]["confirmed_facts"] = [{"code": "FALSE_HANG", "summary": "bad", "details": {}, "evidence_ids": []}]
     assert_rejected("bt03_false_confirmed_fact", raw_meta_by_case, reps, bt02_ground_truth)
 
-    # M10: BT-03 false certain provenance
+    # M11: BT-03 false certain provenance
     reps = copy.deepcopy(reports)
     reps["bt03"]["signals"][0]["details"]["same_jvm_provenance_certain"] = True
     assert_rejected("bt03_false_certain_provenance", raw_meta_by_case, reps, bt02_ground_truth)
 
-    # M11: BT-04 missing RESIDENT_THREAD_CONTINUITY failure reason
+    # M12: BT-04 missing RESIDENT_THREAD_CONTINUITY failure reason
     reps = copy.deepcopy(reports)
     for chk in reps["bt04"]["comparability"]["checks"]:
         if chk["check"] == "RESIDENT_THREAD_CONTINUITY":
@@ -557,22 +679,22 @@ def run_mutation_negative_tests(
     assert_rejected("bt04_missing_continuity_failure", raw_meta_by_case, reps, bt02_ground_truth)
 
     if include_extended and mxbean_gt_by_case:
-        # M12: BT-05 MXBean ground truth mismatch
+        # M13: BT-05 MXBean wait-edge mismatch
         mx = copy.deepcopy(mxbean_gt_by_case)
-        mx["bt05"]["mxbean_deadlocked_threads"] = ["juc-billing-1"]
-        assert_rejected("bt05_mxbean_mismatch", raw_meta_by_case, reports, bt02_ground_truth, mut_mx=mx)
+        mx["bt05"]["mxbean_wait_edges"] = mx["bt05"]["mxbean_wait_edges"][:1]
+        assert_rejected("bt05_mxbean_edge_mismatch", raw_meta_by_case, reports, bt02_ground_truth, mut_mx=mx)
 
-        # M13: BT-05 stripped-footer wrong lock_edge_types
+        # M14: BT-05 stripped-footer wrong lock_edge_types
         reps = copy.deepcopy(reports)
         reps["bt05_no_footer"]["confirmed_facts"][0]["details"]["lock_edge_types"] = ["monitor"]
         assert_rejected("bt05_no_footer_wrong_lock_edge_type", raw_meta_by_case, reps, bt02_ground_truth)
 
-        # M14: BT-06 dropped second independent cycle
+        # M15: BT-06 dropped second independent cycle
         reps = copy.deepcopy(reports)
         reps["bt06"]["confirmed_facts"] = reps["bt06"]["confirmed_facts"][:1]
         assert_rejected("bt06_missing_second_cycle", raw_meta_by_case, reps, bt02_ground_truth)
 
-        # M15: BT-06 overlapping footer evidence line ranges
+        # M16: BT-06 overlapping footer evidence line ranges
         reps = copy.deepcopy(reports)
         f0_eids = reps["bt06"]["confirmed_facts"][0]["evidence_ids"]
         f1_eids = reps["bt06"]["confirmed_facts"][1]["evidence_ids"]
@@ -580,6 +702,22 @@ def run_mutation_negative_tests(
         dl1 = next(e for e in f1_eids if "Found one Java-level deadlock:" in (reps["bt06"]["evidence"][e].get("excerpt") or ""))
         reps["bt06"]["evidence"][dl1]["raw_line_range"] = list(reps["bt06"]["evidence"][dl0]["raw_line_range"])
         assert_rejected("bt06_overlapping_footer_ranges", raw_meta_by_case, reps, bt02_ground_truth)
+
+        # M17: BT-06 same 5 total threads, swapped cycle grouping between facts
+        reps = copy.deepcopy(reports)
+        reps["bt06"]["confirmed_facts"][0]["details"]["involved_threads"] = ["cycle1-alpha", "cycle2-gamma"]
+        reps["bt06"]["confirmed_facts"][1]["details"]["involved_threads"] = ["cycle1-beta", "cycle2-delta", "cycle2-epsilon"]
+        assert_rejected("bt06_swapped_cycle_grouping_same_total_members", raw_meta_by_case, reps, bt02_ground_truth)
+
+        # M18: BT-06 intact cycle groupings, swapped footer evidence_ids between facts
+        reps = copy.deepcopy(reports)
+        f0_eids = list(reps["bt06"]["confirmed_facts"][0]["evidence_ids"])
+        f1_eids = list(reps["bt06"]["confirmed_facts"][1]["evidence_ids"])
+        dl0 = next(e for e in f0_eids if "Found one Java-level deadlock:" in (reps["bt06"]["evidence"][e].get("excerpt") or ""))
+        dl1 = next(e for e in f1_eids if "Found one Java-level deadlock:" in (reps["bt06"]["evidence"][e].get("excerpt") or ""))
+        reps["bt06"]["confirmed_facts"][0]["evidence_ids"] = [dl1 if e == dl0 else e for e in f0_eids]
+        reps["bt06"]["confirmed_facts"][1]["evidence_ids"] = [dl0 if e == dl1 else e for e in f1_eids]
+        assert_rejected("bt06_swapped_footer_attribution_same_facts", raw_meta_by_case, reps, bt02_ground_truth)
 
     return total_cases, failures
 
@@ -594,7 +732,7 @@ def main() -> int:
     parser.add_argument(
         "--include-extended",
         action="store_true",
-        help="Also verify live BT-05 (with & without footer), BT-06 (2+3 dual cycle), and ThreadMXBean ground truth",
+        help="Also verify live BT-05 (with & without footer), BT-06 (2+3 dual cycle), and ThreadMXBean edge-reconstructed cycles",
     )
     args = parser.parse_args()
 
@@ -658,10 +796,14 @@ def main() -> int:
         return 1
 
     total_raw = sum(len(v) for v in raw_meta_by_case.values())
-    scope = "BT-01..BT-06 + bt05_no_footer + MXBean GT" if args.include_extended else "BT-01..BT-04 oracle"
+    scope = (
+        "BT-01..BT-06 + bt05_no_footer + MXBean edge-reconstructed cycles & per-fact attribution"
+        if args.include_extended
+        else "BT-01..BT-04 oracle"
+    )
     print(
         f"[OK] Live HotSpot JDK {args.expected_major} platform-thread verification passed "
-        f"({total_raw} raw dumps SHA-256/line_count/content bound, {scope} + BT-02 per-worker ground truth, "
+        f"({total_raw} raw dumps SHA-256/line_count/multiline-fidelity bound, {scope} + BT-02 per-worker ground truth, "
         f"{mut_count}/{mut_count} mutation negative cases rejected, schema v1.1.0)"
     )
     return 0
