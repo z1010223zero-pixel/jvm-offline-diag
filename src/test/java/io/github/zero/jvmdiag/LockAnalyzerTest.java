@@ -16,17 +16,22 @@ import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Verifies:
  * - DOT-004: wait-for graph keyed by unique per-dump thread instance identity (tid / nid+index).
+ * - DOT-007: multiple HotSpot deadlock footer blocks in one dump are all preserved with exact
+ *   non-overlapping line ranges and unique cycle attribution.
  * - Issue #3: JVM deadlock footer binding for duplicate thread names never attaches unrelated
  *   bystanders and records explicit ambiguity when lock IDs cannot uniquely disambiguate.
  * - Issue #2: ownable synchronizer wait-for edges require explicit Locked ownable synchronizers
- *   ownership proof; unowned Condition/BlockingQueue parks, healthy waits, and acyclic chains
- *   never trigger false deadlocks.
+ *   ownership proof AND untimed exclusive lock-acquire wait; unowned Condition/BlockingQueue parks,
+ *   timed tryLock(timeout), diagnostic LockSupport.park(blocker), and acyclic chains never trigger
+ *   false deadlocks.
  */
 class LockAnalyzerTest {
 
@@ -99,9 +104,6 @@ class LockAnalyzerTest {
     @Test
     @SuppressWarnings("unchecked")
     void footerDuplicateThreadNameExcludesUnrelatedMonitorBystander(@TempDir Path tmp) throws Exception {
-        // Two threads named "worker":
-        // - tid=0x00007f0000000001 holds 0x000000070000aaaa and waits on 0x000000070000bbbb (REAL participant)
-        // - tid=0x00007f0000000099 holds unrelated 0x000000070000cccc (INNOCENT BYSTANDER)
         String dumpText = """
                 2026-12-28 10:00:00
                 Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
@@ -155,7 +157,6 @@ class LockAnalyzerTest {
     @Test
     @SuppressWarnings("unchecked")
     void footerAmbiguousDuplicateNameRetainsFooterEvidenceWithoutGuessing(@TempDir Path tmp) throws Exception {
-        // Two threads named "worker" and footer gives NO lock object IDs to disambiguate
         String dumpText = """
                 2026-12-28 10:00:00
                 Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
@@ -231,9 +232,6 @@ class LockAnalyzerTest {
 
     @Test
     void unownedParkAndAcyclicOwnableSynchronizerDoNotTriggerFalseDeadlock(@TempDir Path tmp) throws Exception {
-        // Negative cases for Issue #2:
-        // 1. ConditionObject park with NO exclusive owner
-        // 2. Acyclic JUC lock wait where owner is healthy RUNNABLE
         String dumpText = """
                 2026-12-28 10:00:00
                 Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
@@ -251,6 +249,7 @@ class LockAnalyzerTest {
                    java.lang.Thread.State: WAITING (parking)
                 \tat jdk.internal.misc.Unsafe.park(java.base@17/Native Method)
                 \t- parking to wait for  <0x0000000700008888> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+                \tat java.util.concurrent.locks.ReentrantLock.lock(java.base@17/ReentrantLock.java:322)
 
                    Locked ownable synchronizers:
                 \t- None
@@ -269,5 +268,148 @@ class LockAnalyzerTest {
         assertTrue(validator.validate(report, 12_288).isEmpty());
         assertTrue(report.confirmedFacts().isEmpty(),
                 "Unowned ConditionObject park and acyclic JUC wait must NEVER produce a deadlock fact");
+    }
+
+    @Test
+    void timedTryLockAndDiagnosticParkBlockerDoNotTriggerFalseDeadlock(@TempDir Path tmp) throws Exception {
+        // Issue #2 negative cases:
+        // 1. Timed tryLock(timeout) -> TIMED_WAITING (parking) + parkNanos: bounded wait, NOT a deadlock.
+        // 2. Diagnostic-only LockSupport.park(blocker) where blocker happens to be a held ReentrantLock$Sync
+        //    without any AbstractQueuedSynchronizer.acquire / ReentrantLock lock-acquire frame.
+        String timedTryLockDump = """
+                2026-12-28 10:00:00
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
+
+                "try-1" #31 prio=5 os_prio=0 tid=0x00007f0000000301 nid=0x501 waiting on condition
+                   java.lang.Thread.State: TIMED_WAITING (parking)
+                \tat jdk.internal.misc.Unsafe.park(java.base@17/Native Method)
+                \t- parking to wait for  <0x0000000700004444> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+                \tat java.util.concurrent.locks.LockSupport.parkNanos(java.base@17/LockSupport.java:252)
+                \tat java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@17/AbstractQueuedSynchronizer.java:717)
+                \tat java.util.concurrent.locks.ReentrantLock.tryLock(java.base@17/ReentrantLock.java:427)
+
+                   Locked ownable synchronizers:
+                \t- <0x0000000700003333> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+
+                "try-2" #32 prio=5 os_prio=0 tid=0x00007f0000000302 nid=0x502 waiting on condition
+                   java.lang.Thread.State: TIMED_WAITING (parking)
+                \tat jdk.internal.misc.Unsafe.park(java.base@17/Native Method)
+                \t- parking to wait for  <0x0000000700003333> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+                \tat java.util.concurrent.locks.LockSupport.parkNanos(java.base@17/LockSupport.java:252)
+                \tat java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@17/AbstractQueuedSynchronizer.java:717)
+                \tat java.util.concurrent.locks.ReentrantLock.tryLock(java.base@17/ReentrantLock.java:427)
+
+                   Locked ownable synchronizers:
+                \t- <0x0000000700004444> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+                """;
+        Path fTimed = tmp.resolve("timed_trylock.txt");
+        Files.writeString(fTimed, timedTryLockDump, StandardCharsets.UTF_8);
+
+        JstackReport timedReport = jstackAnalyzer.analyze(List.of(fTimed), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(timedReport, 12_288).isEmpty());
+        assertTrue(timedReport.confirmedFacts().isEmpty(),
+                "TIMED_WAITING tryLock(timeout) must NEVER be misclassified as a confirmed deadlock");
+
+        String diagnosticParkDump = """
+                2026-12-28 10:00:00
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
+
+                "park-1" #41 prio=5 os_prio=0 tid=0x00007f0000000401 nid=0x601 waiting on condition
+                   java.lang.Thread.State: WAITING (parking)
+                \tat jdk.internal.misc.Unsafe.park(java.base@17/Native Method)
+                \t- parking to wait for  <0x0000000700006666> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+                \tat java.util.concurrent.locks.LockSupport.park(java.base@17/LockSupport.java:211)
+                \tat com.example.CustomScheduler.awaitPermit(CustomScheduler.java:42)
+
+                   Locked ownable synchronizers:
+                \t- <0x0000000700005555> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+
+                "park-2" #42 prio=5 os_prio=0 tid=0x00007f0000000402 nid=0x602 waiting on condition
+                   java.lang.Thread.State: WAITING (parking)
+                \tat jdk.internal.misc.Unsafe.park(java.base@17/Native Method)
+                \t- parking to wait for  <0x0000000700005555> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+                \tat java.util.concurrent.locks.LockSupport.park(java.base@17/LockSupport.java:211)
+                \tat com.example.CustomScheduler.awaitPermit(CustomScheduler.java:42)
+
+                   Locked ownable synchronizers:
+                \t- <0x0000000700006666> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+                """;
+        Path fDiag = tmp.resolve("diagnostic_park.txt");
+        Files.writeString(fDiag, diagnosticParkDump, StandardCharsets.UTF_8);
+
+        JstackReport diagReport = jstackAnalyzer.analyze(List.of(fDiag), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(diagReport, 12_288).isEmpty());
+        assertTrue(diagReport.confirmedFacts().isEmpty(),
+                "Diagnostic-only LockSupport.park(blocker) without lock-acquire frames must NOT emit a deadlock");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void realJdk17ReentrantLockDeadlockWithAndWithoutFooter(@TempDir Path tmp) throws Exception {
+        Path realFixture = Path.of("fixtures/jstack/bt05_reentrant_lock_deadlock/dump1.txt");
+        assertTrue(Files.exists(realFixture), "Real HotSpot JDK 17 ReentrantLock fixture must exist");
+
+        // 1. Full real dump with HotSpot deadlock footer -> JVM_REPORTED_DEADLOCK
+        JstackReport withFooter = jstackAnalyzer.analyze(List.of(realFixture), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(withFooter, 12_288).isEmpty());
+        assertEquals(1, withFooter.confirmedFacts().size());
+        JstackReport.ConfirmedFact footerFact = withFooter.confirmedFacts().get(0);
+        assertEquals("JVM_REPORTED_DEADLOCK", footerFact.code());
+        List<Map<String, Object>> footerNodes = (List<Map<String, Object>>) footerFact.details().get("cycle_nodes");
+        Set<Object> footerNames = footerNodes.stream().map(n -> n.get("thread_name")).collect(Collectors.toSet());
+        assertEquals(Set.of("juc-billing-1", "juc-billing-2"), footerNames);
+
+        // 2. Same real HotSpot dump with deadlock footer stripped -> VERIFIED_LOCK_CYCLE (ownable_synchronizer)
+        String raw = Files.readString(realFixture, StandardCharsets.UTF_8);
+        int footerIdx = raw.indexOf("Found one Java-level deadlock:");
+        assertTrue(footerIdx > 0, "Real fixture must contain HotSpot deadlock footer");
+        Path stripped = tmp.resolve("bt05_no_footer.txt");
+        Files.writeString(stripped, raw.substring(0, footerIdx), StandardCharsets.UTF_8);
+
+        JstackReport noFooter = jstackAnalyzer.analyze(List.of(stripped), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(noFooter, 12_288).isEmpty());
+        assertEquals(1, noFooter.confirmedFacts().size());
+        JstackReport.ConfirmedFact cycleFact = noFooter.confirmedFacts().get(0);
+        assertEquals("VERIFIED_LOCK_CYCLE", cycleFact.code());
+        assertEquals(List.of("ownable_synchronizer"), cycleFact.details().get("lock_edge_types"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void realJdk17DualDeadlockPreservesBothFooterCyclesAndExactLineRanges() throws Exception {
+        // DOT-007: Real HotSpot JDK 17 jstack -l dump containing TWO independent deadlock cycles
+        // ("Found one Java-level deadlock:" emitted twice before "Found 2 deadlocks.").
+        Path realDualFixture = Path.of("fixtures/jstack/bt06_dual_deadlock/dump1.txt");
+        assertTrue(Files.exists(realDualFixture), "Real HotSpot JDK 17 dual-deadlock fixture must exist");
+
+        JstackReport report = jstackAnalyzer.analyze(List.of(realDualFixture), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(report, 12_288).isEmpty());
+
+        List<JstackReport.ConfirmedFact> footerFacts = report.confirmedFacts().stream()
+                .filter(f -> "JVM_REPORTED_DEADLOCK".equals(f.code()))
+                .toList();
+        assertEquals(2, footerFacts.size(),
+                "Both independent JVM deadlock footer cycles must be preserved without overwriting");
+
+        // Verify distinct non-overlapping footer evidence line ranges
+        String evId1 = footerFacts.get(0).evidenceIds().get(0);
+        String evId2 = footerFacts.get(1).evidenceIds().get(0);
+        assertNotEquals(evId1, evId2);
+        List<Integer> range1 = report.evidence().get(evId1).rawLineRange();
+        List<Integer> range2 = report.evidence().get(evId2).rawLineRange();
+        assertTrue(range1.get(1) < range2.get(0),
+                "First deadlock footer range " + range1 + " must end strictly before second range " + range2);
+
+        // Verify unique thread attribution for each cycle
+        Set<Set<Object>> cycleThreadSets = footerFacts.stream()
+                .map(f -> ((List<Map<String, Object>>) f.details().get("cycle_nodes")).stream()
+                        .map(n -> n.get("thread_name"))
+                        .collect(Collectors.toSet()))
+                .collect(Collectors.toSet());
+        assertEquals(
+                Set.of(Set.of("cycle1-alpha", "cycle1-beta"), Set.of("cycle2-gamma", "cycle2-delta")),
+                cycleThreadSets,
+                "Each deadlock fact must uniquely attribute its own cycle participants"
+        );
     }
 }

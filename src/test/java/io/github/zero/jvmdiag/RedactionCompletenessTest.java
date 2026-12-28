@@ -16,9 +16,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * Verifies DOT-005 / Issue #1: default redaction (--redact) must scrub synthetic sensitive markers
- * across diverse auth schemes and EVERY exported field of the final serialized JSON report
- * (normal and budget-pruned), while preserving normal Java frames, line numbers, lock IDs, and
- * evidence reference closure.
+ * across composite auth headers, quoted/compound secret key-values, truncated PEM blocks, and EVERY
+ * exported field of the final serialized JSON report (normal and budget-pruned), while preserving
+ * normal Java frames, line numbers, lock IDs, and evidence reference closure.
  */
 class RedactionCompletenessTest {
 
@@ -38,7 +38,16 @@ class RedactionCompletenessTest {
         String markerSecret = "super_secret_val_999";
         String markerBasic = "dXNlcjpzeW50aF9iYXNpY19wYXNz";
         String markerApiKey = "ak_synth_9876543210xyz";
-        String markerCookie = "synth_session_cookie_42";
+        String markerCookie1 = "synth_cookie_sess_99";
+        String markerCookie2 = "synth_csrf_val_77";
+        String markerSetCookie = "synth_set_cookie_88";
+        String markerDigestNonce = "synth_nonce_55";
+        String markerDigestResp = "synth_digest_resp_66";
+        String markerAwsSig = "synth_aws_sig_44";
+        String markerOauthSig = "synth_oauth_sig_33";
+        String markerQuotedPwd = "synth_quoted_pwd_22";
+        String markerSpringPwd = "synth_spring_pwd_11";
+        String markerPemBody = "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSk";
         String markerJwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig123456789";
         String markerGhToken = "ghp_SynthToken0123456789abcdef";
 
@@ -55,26 +64,35 @@ class RedactionCompletenessTest {
                    java.lang.Thread.State: WAITING (on object monitor)
                 \tat java.lang.Object.wait(Native Method)
 
+                "Signal Dispatcher" #4 daemon prio=9 os_prio=0 tid=0x00007f0000001003 nid=0x103 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+
                 "worker-10.240.12.99-ops-alert@internal-corp.example-Basic dXNlcjpzeW50aF9iYXNpY19wYXNz-1" #12 daemon prio=5 os_prio=0 tid=0x00007f0000002001 nid=0x201 waiting for monitor entry
                    java.lang.Thread.State: BLOCKED (on object monitor)
                 \tat com.example.Billing.charge(Billing.java:42)
                 \t- waiting to lock <0x0000000700000002> (a java.lang.Object)
                 \t- locked <0x0000000700000001> (a java.lang.Object)
                 \t// path=/home/alice/secrets/prod.conf token=super_secret_val_999 X-Api-Key: ak_synth_9876543210xyz
+                \t// Cookie: theme=dark; session_id=synth_cookie_sess_99; csrf_token=synth_csrf_val_77
+                \t// Set-Cookie: sid=synth_set_cookie_88; Path=/; HttpOnly
+                \t// Authorization: Digest username="ops", realm="prod", nonce="synth_nonce_55", response="synth_digest_resp_66"
 
-                "worker-C:\\Users\\bob\\vault\\key.pem-Cookie:synth_session_cookie_42-2" #13 daemon prio=5 os_prio=0 tid=0x00007f0000002002 nid=0x202 waiting for monitor entry
+                "worker-C:\\Users\\bob\\vault\\key.pem-password=\\"synth_quoted_pwd_22\\"-2" #13 daemon prio=5 os_prio=0 tid=0x00007f0000002002 nid=0x202 waiting for monitor entry
                    java.lang.Thread.State: BLOCKED (on object monitor)
                 \tat com.example.Billing.refund(Billing.java:88)
                 \t- waiting to lock <0x0000000700000001> (a java.lang.Object)
                 \t- locked <0x0000000700000002> (a java.lang.Object)
                 \t// jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig123456789 db=jdbc:postgresql://svc:SynthPass99@pg.internal:5432/ledger gh=ghp_SynthToken0123456789abcdef
+                \t// Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261228/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=synth_aws_sig_44
+                \t// Authorization: OAuth oauth_consumer_key="ck", oauth_signature="synth_oauth_sig_33"
+                \t// spring.datasource.password=synth_spring_pwd_11 -----BEGIN PRIVATE KEY----- MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSk
 
                 Found one Java-level deadlock:
                 =============================
                 "worker-10.240.12.99-ops-alert@internal-corp.example-Basic dXNlcjpzeW50aF9iYXNpY19wYXNz-1":
                   waiting to lock monitor 0x00007f0011110001 (object 0x0000000700000002, a java.lang.Object),
-                  which is held by "worker-C:\\Users\\bob\\vault\\key.pem-Cookie:synth_session_cookie_42-2"
-                "worker-C:\\Users\\bob\\vault\\key.pem-Cookie:synth_session_cookie_42-2":
+                  which is held by "worker-C:\\Users\\bob\\vault\\key.pem-password=\\"synth_quoted_pwd_22\\"-2"
+                "worker-C:\\Users\\bob\\vault\\key.pem-password=\\"synth_quoted_pwd_22\\"-2":
                   waiting to lock monitor 0x00007f0011110002 (object 0x0000000700000001, a java.lang.Object),
                   which is held by "worker-10.240.12.99-ops-alert@internal-corp.example-Basic dXNlcjpzeW50aF9iYXNpY19wYXNz-1"
 
@@ -93,7 +111,9 @@ class RedactionCompletenessTest {
         for (String marker : List.of(
                 markerIp, markerIpv6, markerEmail, markerUnixPath, markerWinPath,
                 markerUrl, markerJdbc, "SynthPass99", markerSecret, markerBasic,
-                markerApiKey, markerCookie, markerJwt, markerGhToken
+                markerApiKey, markerCookie1, markerCookie2, markerSetCookie,
+                markerDigestNonce, markerDigestResp, markerAwsSig, markerOauthSig,
+                markerQuotedPwd, markerSpringPwd, markerPemBody, markerJwt, markerGhToken
         )) {
             assertFalse(fullJson.contains(marker),
                     "Unredacted synthetic marker leaked into final JSON: " + marker);
@@ -110,7 +130,11 @@ class RedactionCompletenessTest {
                 new JstackAnalyzer.Options(true, 1200, 30, 50_000_000L, 500_000));
         assertTrue(validator.validate(pruned, 1200).isEmpty());
         String prunedJson = mapper.writeValueAsString(pruned);
-        for (String marker : List.of(markerIp, markerIpv6, markerUrl, markerBasic, markerSecret)) {
+        for (String marker : List.of(
+                markerIp, markerIpv6, markerUrl, markerBasic, markerSecret,
+                markerCookie1, markerDigestResp, markerAwsSig, markerOauthSig,
+                markerQuotedPwd, markerSpringPwd, markerPemBody
+        )) {
             assertFalse(prunedJson.contains(marker), "Leaked into pruned JSON: " + marker);
         }
     }

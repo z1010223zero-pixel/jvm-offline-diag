@@ -17,12 +17,21 @@ import java.util.Set;
  * Enforces DOT-002 cross-dump comparability and independent-sampling rules.
  * Refuses cross-dump comparison on duplicate files, non-strictly-increasing timestamps,
  * header mismatches, excessive windows, mismatched capture session identity, or
- * missing/mismatched resident JVM thread (tid + nid) identity (guarding against
- * container PID/TID namespace reuse across restarts or hosts).
+ * missing/mismatched resident JVM thread (tid + nid) identity.
+ * Requires >= 3 resident system threads including core HotSpot daemons
+ * (Reference Handler, Finalizer, Signal Dispatcher) with 100% (tid, nid) stability
+ * and no missing/duplicate resident IDs across dumps.
  */
 public final class ComparabilityChecker {
 
     public static final int DEFAULT_MAX_WINDOW_MINUTES = 30;
+    private static final int MIN_RESIDENT_THREADS = 3;
+
+    private static final Set<String> CORE_RESIDENT_THREADS = Set.of(
+            "Reference Handler",
+            "Finalizer",
+            "Signal Dispatcher"
+    );
 
     private static final Set<String> RESIDENT_SYSTEM_THREADS = Set.of(
             "Reference Handler",
@@ -147,33 +156,33 @@ public final class ComparabilityChecker {
             }
         }
 
-        // 6. RESIDENT_THREAD_CONTINUITY (requires BOTH tid [ASLR JavaThread*] AND nid stability across resident Java threads)
+        // 6. RESIDENT_THREAD_CONTINUITY (strictly requires >= 3 resident system threads including
+        //    all core HotSpot daemons with non-empty, non-duplicate (tid, nid) pairs and 100% match)
         boolean continuityPassed = true;
-        String continuityDetail = "Resident system thread (tid, nid) pairs match across all dumps";
-        Map<String, String> baseResident = extractResidentTidNidPairs(dumps.get(0));
-        if (baseResident.size() < 2) {
+        String continuityDetail = "All core and resident system thread (tid, nid) pairs match across all dumps";
+        ResidentIdentity baseResident = extractResidentTidNidPairs(dumps.get(0));
+        if (!baseResident.valid()) {
             continuityPassed = false;
-            continuityDetail = "Insufficient resident system thread (tid, nid) identity in " + dumps.get(0).sourceFileId()
-                    + " (found " + baseResident.size() + ", need >= 2)";
+            continuityDetail = baseResident.errorReason(dumps.get(0).sourceFileId());
         } else {
             for (int i = 1; i < dumps.size(); i++) {
-                Map<String, String> curResident = extractResidentTidNidPairs(dumps.get(i));
-                if (curResident.size() < 2) {
+                ResidentIdentity curResident = extractResidentTidNidPairs(dumps.get(i));
+                if (!curResident.valid()) {
                     continuityPassed = false;
-                    continuityDetail = "Insufficient resident system thread (tid, nid) identity in " + dumps.get(i).sourceFileId();
+                    continuityDetail = curResident.errorReason(dumps.get(i).sourceFileId());
                     break;
                 }
                 int shared = 0;
                 int matched = 0;
-                for (Map.Entry<String, String> e : baseResident.entrySet()) {
-                    if (curResident.containsKey(e.getKey())) {
+                for (Map.Entry<String, String> e : baseResident.pairs().entrySet()) {
+                    if (curResident.pairs().containsKey(e.getKey())) {
                         shared++;
-                        if (e.getValue().equals(curResident.get(e.getKey()))) {
+                        if (e.getValue().equals(curResident.pairs().get(e.getKey()))) {
                             matched++;
                         }
                     }
                 }
-                if (shared < 2 || matched != shared) {
+                if (shared < MIN_RESIDENT_THREADS || matched != shared) {
                     continuityPassed = false;
                     continuityDetail = "Resident system thread (tid, nid) mismatch between "
                             + dumps.get(0).sourceFileId() + " and " + dumps.get(i).sourceFileId()
@@ -193,15 +202,50 @@ public final class ComparabilityChecker {
         return new Comparability("INCOMPARABLE", checks, String.join("; ", failureReasons));
     }
 
-    private static Map<String, String> extractResidentTidNidPairs(ParsedDump dump) {
+    private record ResidentIdentity(
+            Map<String, String> pairs,
+            boolean hasMissingIdOnResident,
+            boolean hasDuplicateResidentName,
+            boolean hasAllCoreDaemons
+    ) {
+        boolean valid() {
+            return !hasMissingIdOnResident
+                    && !hasDuplicateResidentName
+                    && hasAllCoreDaemons
+                    && pairs.size() >= MIN_RESIDENT_THREADS;
+        }
+
+        String errorReason(String sourceFileId) {
+            if (hasMissingIdOnResident) {
+                return "Resident system thread missing tid or nid in " + sourceFileId;
+            }
+            if (hasDuplicateResidentName) {
+                return "Duplicate resident system thread name in " + sourceFileId;
+            }
+            if (!hasAllCoreDaemons) {
+                return "Missing required core HotSpot resident daemon thread(s) (Reference Handler / Finalizer / Signal Dispatcher) in " + sourceFileId;
+            }
+            return "Insufficient resident system thread (tid, nid) identity in " + sourceFileId
+                    + " (found " + pairs.size() + ", need >= " + MIN_RESIDENT_THREADS + ")";
+        }
+    }
+
+    private static ResidentIdentity extractResidentTidNidPairs(ParsedDump dump) {
         Map<String, String> map = new HashMap<>();
+        boolean missingId = false;
+        boolean duplicateName = false;
         for (ParsedThread t : dump.threads()) {
-            if (RESIDENT_SYSTEM_THREADS.contains(t.name())
-                    && t.tid() != null && !t.tid().isBlank()
-                    && t.nid() != null && !t.nid().isBlank()) {
-                map.put(t.name(), t.tid() + "|" + t.nid());
+            if (RESIDENT_SYSTEM_THREADS.contains(t.name())) {
+                if (t.tid() == null || t.tid().isBlank() || t.nid() == null || t.nid().isBlank()) {
+                    missingId = true;
+                    continue;
+                }
+                if (map.put(t.name(), t.tid() + "|" + t.nid()) != null) {
+                    duplicateName = true;
+                }
             }
         }
-        return map;
+        boolean hasCore = map.keySet().containsAll(CORE_RESIDENT_THREADS);
+        return new ResidentIdentity(map, missingId, duplicateName, hasCore);
     }
 }

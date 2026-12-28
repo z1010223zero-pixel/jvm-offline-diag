@@ -21,13 +21,14 @@ import java.util.Set;
 /**
  * Deterministic lock analyzer for single-dump verified deadlocks and lock contention hotspots.
  * - Runs independently on each dump (DOT-002).
- * - Uses unique per-dump thread instance keys (tid / nid+index / index) as graph nodes so
- *   distinct threads sharing a display name can never fold an acyclic chain into a false cycle (DOT-004).
- * - Binds JVM deadlock footer participants only when uniquely proven by display name + footer lock IDs;
- *   never attaches unrelated same-name bystanders or guesses among ambiguous candidates (Issue #3).
- * - Supports wait-for cycle verification for both traditional monitors (- locked / - waiting to lock)
- *   and ownable synchronizers (Locked ownable synchronizers: - <0x...> + - parking to wait for <0x...>)
- *   only when exclusive ownership is explicitly proven in the same dump (Issue #2).
+ * - Uses unique per-dump thread instance keys (tid / nid+index / index) as graph nodes (DOT-004).
+ * - Binds JVM deadlock footer participants only when uniquely proven by display name + footer lock IDs (Issue #3).
+ * - Supports wait-for cycle verification for:
+ *   (a) traditional monitors (- locked / - waiting to lock), and
+ *   (b) ownable synchronizers (Locked ownable synchronizers: - <0x...> + - parking to wait for <0x...>)
+ *       ONLY when exclusive ownership is proven in the same dump, thread state is WAITING (not TIMED_WAITING),
+ *       and stack frames prove exclusive lock acquisition (excluding diagnostic-only LockSupport.park(blocker),
+ *       timed tryLock/parkNanos/parkUntil, and ConditionObject waits) (Issue #2).
  * - Redacts all exported thread names, summaries, and excerpts when redact=true (DOT-005).
  */
 public final class LockAnalyzer {
@@ -51,7 +52,7 @@ public final class LockAnalyzer {
                 byDisplayName.computeIfAbsent(t.name(), k -> new ArrayList<>()).add(t);
             }
 
-            // 1. JVM-reported deadlock sections (highest-certainty confirmed fact)
+            // 1. JVM-reported deadlock sections (highest-certainty confirmed fact; supports multiple cycles per DOT-007)
             int dlIdx = 0;
             for (DeadlockSection dl : dump.jvmDeadlockSections()) {
                 dlIdx++;
@@ -147,10 +148,12 @@ public final class LockAnalyzer {
                         break;
                     }
                 }
-                if (!edgeFound) {
-                    // Only infer ownable-synchronizer wait edge when another thread explicitly proves
-                    // exclusive ownership of the exact same synchronizer instance in Locked ownable synchronizers.
-                    // ConditionObject / BlockingQueue / Semaphore / unowned parks have no owner and are never edges.
+                if (!edgeFound && isUntimedExclusiveLockAcquireWait(t)) {
+                    // Issue #2: Only infer an ownable-synchronizer wait edge when:
+                    // (1) thread state is WAITING (not TIMED_WAITING / tryLock timeout),
+                    // (2) stack proves exclusive lock acquisition (not diagnostic-only LockSupport.park(blocker)
+                    //     or ConditionObject.await / parkNanos / parkUntil), and
+                    // (3) another thread explicitly proves exclusive ownership in Locked ownable synchronizers.
                     for (String pLock : t.parkingToWaitIds()) {
                         ParsedThread holder = ownableSyncHolders.get(pLock);
                         if (holder != null && !threadInstanceKey(holder).equals(tKey)) {
@@ -275,12 +278,38 @@ public final class LockAnalyzer {
     }
 
     /**
-     * Resolves a JVM deadlock footer thread display name to a unique ParsedThread instance.
-     * - If exactly 1 thread has that display name, returns it.
-     * - If multiple threads share the display name, requires exact lock-ID match against
-     *   the footer's waited/held lock IDs for that name and returns a candidate ONLY if
-     *   exactly 1 candidate matches; otherwise returns null (explicit ambiguity, no guessing).
+     * Returns true ONLY when a parked thread is in untimed WAITING state inside a proven
+     * exclusive lock-acquisition frame (e.g., ReentrantLock / ReentrantReadWriteLock.WriteLock /
+     * AbstractQueuedSynchronizer.acquire), explicitly excluding TIMED_WAITING (tryLock timeout),
+     * parkNanos/parkUntil, ConditionObject.await, and diagnostic-only LockSupport.park(blocker).
      */
+    private static boolean isUntimedExclusiveLockAcquireWait(ParsedThread thread) {
+        if (!"WAITING".equals(thread.state()) || thread.parkingToWaitIds().isEmpty()) {
+            return false;
+        }
+        boolean hasExclusiveAcquireFrame = false;
+        int depth = Math.min(10, thread.stackFrames().size());
+        for (int i = 0; i < depth; i++) {
+            String frame = thread.stackFrames().get(i);
+            if (frame.contains("LockSupport.parkNanos")
+                    || frame.contains("LockSupport.parkUntil")
+                    || frame.contains("tryAcquireNanos")
+                    || frame.contains("doAcquireNanos")
+                    || frame.contains("ConditionObject.await")) {
+                return false;
+            }
+            if (frame.contains("AbstractQueuedSynchronizer.acquire")
+                    || frame.contains("ReentrantLock$Sync.lock")
+                    || frame.contains("ReentrantLock$NonfairSync.lock")
+                    || frame.contains("ReentrantLock$FairSync.lock")
+                    || frame.contains("ReentrantLock.lock")
+                    || frame.contains("ReentrantReadWriteLock$WriteLock.lock")) {
+                hasExclusiveAcquireFrame = true;
+            }
+        }
+        return hasExclusiveAcquireFrame;
+    }
+
     private static ParsedThread resolveFooterThread(
             String displayName,
             List<ParsedThread> candidates,

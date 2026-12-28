@@ -7,15 +7,16 @@ import java.util.regex.Pattern;
 /**
  * Deterministic redactor for all exported diagnostic fields (DOT-005 / Issue #1).
  * Masks URLs, userinfo connection strings, emails, IPv4/IPv6 (full and compressed),
- * Unix/Windows paths, PEM blocks, authentication headers/schemes (Bearer, Basic, Digest,
- * ApiKey, Token, Cookie/Set-Cookie, X-Api-Key/X-Auth-Token), secret key-values,
- * and common token prefixes while preserving Java class/method names, timestamps,
- * line numbers, lock IDs (0x...), and tid/nid identifiers.
+ * Unix/Windows paths, PEM blocks (full or truncated), composite authentication headers
+ * (Bearer, Basic, Digest, OAuth, AWS4-HMAC-SHA256, ApiKey, Token, multi-value Cookie/Set-Cookie,
+ * X-Api-Key/X-Auth-Token), quoted/escaped-quoted/unquoted compound secret key-values,
+ * query-string secrets, and common token prefixes while preserving Java class/method names,
+ * timestamps, line numbers, lock IDs (0x...), and tid/nid identifiers.
  */
 public final class Redactor {
 
     private static final Pattern PEM_BLOCK = Pattern.compile(
-            "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----");
+            "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)");
 
     private static final Pattern URL_PATTERN = Pattern.compile(
             "(?i)\\b(?:https?|jdbc:[a-z0-9:]+|redis|rediss|amqp|amqps|mongodb(?:\\+srv)?|mysql|postgresql|postgres|ftp|sftp|ssh|ws|wss)://[^\\s\"'<>\\]\\)]+");
@@ -41,15 +42,20 @@ public final class Redactor {
     private static final Pattern WIN_PATH = Pattern.compile(
             "(?:[A-Za-z]:\\\\(?:Users|ProgramData|AppData|Windows|Temp)\\\\[^\\s\"'<>]+)");
 
-    private static final Pattern DIGEST_AUTH = Pattern.compile(
-            "(?i)\\bDigest\\s+(?:username|realm|nonce|uri|response)=[^\\s\"'\\]\\)]+(?:,\\s*[a-z_]+=[^\\s,;\"'\\]\\)]+)*");
+    // Composite multi-parameter auth headers (Cookie / Set-Cookie / Digest / OAuth / AWS4-HMAC-SHA256)
+    private static final Pattern COMPOSITE_COOKIE_HEADER = Pattern.compile(
+            "(?i)\\b(Set-Cookie|Cookie)\\s*([=:])\\s*([^\\r\\n\\]\\)]+)");
+
+    private static final Pattern COMPOSITE_AUTH_HEADER = Pattern.compile(
+            "(?i)\\b(Digest|OAuth|AWS4-HMAC-SHA256)\\s+(?:[A-Za-z0-9_.-]+=(?:\\\\\"[^\"]*\\\\\"|\"[^\"]*\"|'[^']*'|[^\\s,;\\]\\)]+)(?:[,;]\\s*)?)+");
 
     private static final Pattern AUTH_SCHEME_VALUE = Pattern.compile(
-            "(?i)\\b(Bearer|ApiKey|Api-Key|AWS4-HMAC-SHA256)\\s+([^\\s,;\"'\\]\\)]+)"
-                    + "|\\b(Basic|Token)\\s+([A-Za-z0-9._+/=-]{8,})");
+            "(?i)\\b(Bearer|ApiKey|Api-Key|AWS4-HMAC-SHA256)\\s+(?:\"([^\"]+)\"|'([^']+)'|([^\\s,;\"'\\]\\)]+))"
+                    + "|\\b(Basic|Token)\\s+(?:\"([A-Za-z0-9._+/=:-]{8,})\"|'([A-Za-z0-9._+/=:-]{8,})'|([A-Za-z0-9._+/=:-]{8,}))");
 
+    // Compound secret/credential/signature key-value pairs (quoted, escaped-quoted, or unquoted)
     private static final Pattern SECRET_KV = Pattern.compile(
-            "(?i)\\b(password|passwd|pwd|secret|client_secret|token|access_token|refresh_token|id_token|auth_token|apikey|api_key|api-key|x-api-key|x-auth-token|x-access-token|access_key|private_key|authorization|cookie|set-cookie|jsessionid|sessionid|session_id)\\s*([=:])\\s*(?:(?:Bearer|Basic|Digest|ApiKey|Api-Key|Token)\\s+)?([^\\s,;\"'\\]\\)]+)");
+            "(?i)\\b([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|token|apikey|api_key|api-key|access_key|private_key|signing_?key|authorization|signature|credential|session_?id|jsessionid|csrf)[A-Za-z0-9_.-]*)\\s*([=:])\\s*(?:(?:Bearer|Basic|Digest|OAuth|ApiKey|Api-Key|Token)\\s+)?(?:\\\\\"[^\"]*\\\\\"|\"[^\"]*\"|'[^']*'|[^\\s,;\"'\\]\\)&]+)");
 
     private static final Pattern JWT_PATTERN = Pattern.compile(
             "\\beyJ[A-Za-z0-9_-]{6,}\\.eyJ[A-Za-z0-9_-]{6,}\\.[A-Za-z0-9_-]{6,}\\b");
@@ -77,10 +83,11 @@ public final class Redactor {
         out = EMAIL_PATTERN.matcher(out).replaceAll("[REDACTED_EMAIL]");
         out = JWT_PATTERN.matcher(out).replaceAll("[REDACTED_SECRET]");
         out = KNOWN_TOKEN_PREFIX.matcher(out).replaceAll("[REDACTED_SECRET]");
-        out = DIGEST_AUTH.matcher(out).replaceAll("Digest [REDACTED_SECRET]");
+        out = COMPOSITE_COOKIE_HEADER.matcher(out).replaceAll("$1$2[REDACTED_SECRET]");
+        out = COMPOSITE_AUTH_HEADER.matcher(out).replaceAll("$1 [REDACTED_SECRET]");
         out = SECRET_KV.matcher(out).replaceAll("$1$2[REDACTED_SECRET]");
         out = AUTH_SCHEME_VALUE.matcher(out).replaceAll(m -> {
-            String scheme = m.group(1) != null ? m.group(1) : m.group(3);
+            String scheme = m.group(1) != null ? m.group(1) : m.group(5);
             return scheme + " [REDACTED_SECRET]";
         });
         out = IPV4.matcher(out).replaceAll("[REDACTED_IP]");

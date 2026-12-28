@@ -19,11 +19,12 @@ import java.util.regex.Pattern;
 
 /**
  * Thread pool grouping, idle-worker classification, and cross-dump unchanged-stack detection.
- * - Enforces DOT-002 (cross-dump match on name+tid+nid, no cross-dump signals unless COMPARABLE).
+ * - Enforces DOT-002: requires strict non-empty (name, tid, nid) identity across dumps (never falls
+ *   back to display-name-only matching when tid or nid is missing) and emits no cross-dump signals
+ *   unless comparability.status == COMPARABLE.
  * - Enforces Issue #5: requires idle markers across ALL matched samples before classifying
  *   a cross-sample group as likely_idle_worker=true, preserves valid identical-stack signals
- *   when thread states vary across samples, and reports observed_states / state_sequences
- *   instead of summarizing a group with only sample 0's state.
+ *   when thread states vary across samples, and reports observed_states / state_sequences.
  * - Enforces DOT-005 (redacts all exported pool names, frames, and summaries).
  */
 public final class ThreadPoolAnalyzer {
@@ -131,6 +132,10 @@ public final class ThreadPoolAnalyzer {
                 if (isJvmInternalThread(t0.name()) || t0.stackFrames().isEmpty() || "main".equals(t0.name())) {
                     continue;
                 }
+                // DOT-002: Never correlate threads across dumps without both native tid and OS nid.
+                if (t0.tid() == null || t0.tid().isBlank() || t0.nid() == null || t0.nid().isBlank()) {
+                    continue;
+                }
                 String topSig0 = topFramesSignature(t0.stackFrames(), 5);
                 List<ParsedThread> matchedAcrossDumps = new ArrayList<>();
                 matchedAcrossDumps.add(t0);
@@ -146,8 +151,6 @@ public final class ThreadPoolAnalyzer {
                 }
 
                 if (allMatch) {
-                    // Issue #5: Only classify as cross-sample idle when EVERY matched sample shows
-                    // an idle marker (and is not BLOCKED on a monitor).
                     boolean idleAllSamples = true;
                     for (ParsedThread pt : matchedAcrossDumps) {
                         if (!isLikelyIdleWorker(pt)) {
@@ -288,14 +291,14 @@ public final class ThreadPoolAnalyzer {
     }
 
     private static ParsedThread findSameThread(ParsedDump dump, String name, String tid, String nid) {
+        if (tid == null || tid.isBlank() || nid == null || nid.isBlank()) {
+            return null;
+        }
         for (ParsedThread t : dump.threads()) {
             if (!t.name().equals(name)) {
                 continue;
             }
-            if (tid != null && !tid.equals(t.tid())) {
-                continue;
-            }
-            if (nid != null && !nid.equals(t.nid())) {
+            if (!tid.equals(t.tid()) || !nid.equals(t.nid())) {
                 continue;
             }
             return t;

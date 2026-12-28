@@ -1,0 +1,189 @@
+2026-12-28 09:20:18
+Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1+2-1-deb12u1-Debian mixed mode, sharing):
+
+Threads class SMR info:
+_java_thread_list=0x00007d0234001f70, length=14, elements={
+0x00007d02bc017cb0, 0x00007d02bc112f90, 0x00007d02bc114370, 0x00007d02bc118de0,
+0x00007d02bc11a190, 0x00007d02bc11b5a0, 0x00007d02bc11cf50, 0x00007d02bc11e480,
+0x00007d02bc11f8f0, 0x00007d02bc12f7d0, 0x00007d02bc132590, 0x00007d02bc138e70,
+0x00007d02bc13a2a0, 0x00007d0234000fe0
+}
+
+"main" #1 prio=5 os_prio=0 cpu=75.74ms elapsed=2.24s tid=0x00007d02bc017cb0 nid=0x4239 waiting on condition  [0x00007d02c0754000]
+   java.lang.Thread.State: TIMED_WAITING (sleeping)
+	at java.lang.Thread.sleep(java.base@17.0.21.1/Native Method)
+	at GenRealDeadlocks.main(GenRealDeadlocks.java:26)
+
+   Locked ownable synchronizers:
+	- None
+
+"Reference Handler" #2 daemon prio=10 os_prio=0 cpu=0.18ms elapsed=2.19s tid=0x00007d02bc112f90 nid=0x4240 waiting on condition  [0x00007d02a0260000]
+   java.lang.Thread.State: RUNNABLE
+	at java.lang.ref.Reference.waitForReferencePendingList(java.base@17.0.21.1/Native Method)
+	at java.lang.ref.Reference.processPendingReferences(java.base@17.0.21.1/Reference.java:253)
+	at java.lang.ref.Reference$ReferenceHandler.run(java.base@17.0.21.1/Reference.java:215)
+
+   Locked ownable synchronizers:
+	- None
+
+"Finalizer" #3 daemon prio=8 os_prio=0 cpu=0.24ms elapsed=2.19s tid=0x00007d02bc114370 nid=0x4241 in Object.wait()  [0x00007d02a0160000]
+   java.lang.Thread.State: WAITING (on object monitor)
+	at java.lang.Object.wait(java.base@17.0.21.1/Native Method)
+	- waiting on <0x000000008b902f40> (a java.lang.ref.ReferenceQueue$Lock)
+	at java.lang.ref.ReferenceQueue.remove(java.base@17.0.21.1/ReferenceQueue.java:155)
+	- locked <0x000000008b902f40> (a java.lang.ref.ReferenceQueue$Lock)
+	at java.lang.ref.ReferenceQueue.remove(java.base@17.0.21.1/ReferenceQueue.java:176)
+	at java.lang.ref.Finalizer$FinalizerThread.run(java.base@17.0.21.1/Finalizer.java:172)
+
+   Locked ownable synchronizers:
+	- None
+
+"Signal Dispatcher" #4 daemon prio=9 os_prio=0 cpu=0.46ms elapsed=2.19s tid=0x00007d02bc118de0 nid=0x4242 waiting on condition  [0x0000000000000000]
+   java.lang.Thread.State: RUNNABLE
+
+   Locked ownable synchronizers:
+	- None
+
+"Service Thread" #5 daemon prio=9 os_prio=0 cpu=0.05ms elapsed=2.19s tid=0x00007d02bc11a190 nid=0x4243 runnable  [0x0000000000000000]
+   java.lang.Thread.State: RUNNABLE
+
+   Locked ownable synchronizers:
+	- None
+
+"Monitor Deflation Thread" #6 daemon prio=9 os_prio=0 cpu=0.35ms elapsed=2.19s tid=0x00007d02bc11b5a0 nid=0x4244 runnable  [0x0000000000000000]
+   java.lang.Thread.State: RUNNABLE
+
+   Locked ownable synchronizers:
+	- None
+
+"C2 CompilerThread0" #7 daemon prio=9 os_prio=0 cpu=4.35ms elapsed=2.19s tid=0x00007d02bc11cf50 nid=0x4245 waiting on condition  [0x0000000000000000]
+   java.lang.Thread.State: RUNNABLE
+   No compile task
+
+   Locked ownable synchronizers:
+	- None
+
+"C1 CompilerThread0" #8 daemon prio=9 os_prio=0 cpu=15.37ms elapsed=2.19s tid=0x00007d02bc11e480 nid=0x4246 waiting on condition  [0x0000000000000000]
+   java.lang.Thread.State: RUNNABLE
+   No compile task
+
+   Locked ownable synchronizers:
+	- None
+
+"Sweeper thread" #9 daemon prio=9 os_prio=0 cpu=0.06ms elapsed=2.19s tid=0x00007d02bc11f8f0 nid=0x4247 runnable  [0x0000000000000000]
+   java.lang.Thread.State: RUNNABLE
+
+   Locked ownable synchronizers:
+	- None
+
+"Notification Thread" #10 daemon prio=9 os_prio=0 cpu=0.07ms elapsed=2.18s tid=0x00007d02bc12f7d0 nid=0x4248 runnable  [0x0000000000000000]
+   java.lang.Thread.State: RUNNABLE
+
+   Locked ownable synchronizers:
+	- None
+
+"Common-Cleaner" #11 daemon prio=8 os_prio=0 cpu=0.14ms elapsed=2.18s tid=0x00007d02bc132590 nid=0x424a in Object.wait()  [0x00007d02917fd000]
+   java.lang.Thread.State: TIMED_WAITING (on object monitor)
+	at java.lang.Object.wait(java.base@17.0.21.1/Native Method)
+	- waiting on <0x000000008b917678> (a java.lang.ref.ReferenceQueue$Lock)
+	at java.lang.ref.ReferenceQueue.remove(java.base@17.0.21.1/ReferenceQueue.java:155)
+	- locked <0x000000008b917678> (a java.lang.ref.ReferenceQueue$Lock)
+	at jdk.internal.ref.CleanerImpl.run(java.base@17.0.21.1/CleanerImpl.java:140)
+	at java.lang.Thread.run(java.base@17.0.21.1/Thread.java:840)
+	at jdk.internal.misc.InnocuousThread.run(java.base@17.0.21.1/InnocuousThread.java:162)
+
+   Locked ownable synchronizers:
+	- None
+
+"juc-billing-1" #12 prio=5 os_prio=0 cpu=0.38ms elapsed=2.17s tid=0x00007d02bc138e70 nid=0x424b waiting on condition  [0x00007d02916fd000]
+   java.lang.Thread.State: WAITING (parking)
+	at jdk.internal.misc.Unsafe.park(java.base@17.0.21.1/Native Method)
+	- parking to wait for  <0x000000008b91ab00> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+	at java.util.concurrent.locks.LockSupport.park(java.base@17.0.21.1/LockSupport.java:211)
+	at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@17.0.21.1/AbstractQueuedSynchronizer.java:715)
+	at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@17.0.21.1/AbstractQueuedSynchronizer.java:938)
+	at java.util.concurrent.locks.ReentrantLock$Sync.lock(java.base@17.0.21.1/ReentrantLock.java:153)
+	at java.util.concurrent.locks.ReentrantLock.lock(java.base@17.0.21.1/ReentrantLock.java:322)
+	at GenRealDeadlocks.lambda$main$0(GenRealDeadlocks.java:15)
+	at GenRealDeadlocks$$Lambda$1/0x00007d0244000a08.run(Unknown Source)
+	at java.lang.Thread.run(java.base@17.0.21.1/Thread.java:840)
+
+   Locked ownable synchronizers:
+	- <0x000000008b91aad0> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+
+"juc-billing-2" #13 prio=5 os_prio=0 cpu=0.24ms elapsed=2.17s tid=0x00007d02bc13a2a0 nid=0x424c waiting on condition  [0x00007d02915fd000]
+   java.lang.Thread.State: WAITING (parking)
+	at jdk.internal.misc.Unsafe.park(java.base@17.0.21.1/Native Method)
+	- parking to wait for  <0x000000008b91aad0> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+	at java.util.concurrent.locks.LockSupport.park(java.base@17.0.21.1/LockSupport.java:211)
+	at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@17.0.21.1/AbstractQueuedSynchronizer.java:715)
+	at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@17.0.21.1/AbstractQueuedSynchronizer.java:938)
+	at java.util.concurrent.locks.ReentrantLock$Sync.lock(java.base@17.0.21.1/ReentrantLock.java:153)
+	at java.util.concurrent.locks.ReentrantLock.lock(java.base@17.0.21.1/ReentrantLock.java:322)
+	at GenRealDeadlocks.lambda$main$1(GenRealDeadlocks.java:21)
+	at GenRealDeadlocks$$Lambda$2/0x00007d0244000c30.run(Unknown Source)
+	at java.lang.Thread.run(java.base@17.0.21.1/Thread.java:840)
+
+   Locked ownable synchronizers:
+	- <0x000000008b91ab00> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+
+"Attach Listener" #14 daemon prio=9 os_prio=0 cpu=0.51ms elapsed=0.10s tid=0x00007d0234000fe0 nid=0x4260 waiting on condition  [0x0000000000000000]
+   java.lang.Thread.State: RUNNABLE
+
+   Locked ownable synchronizers:
+	- None
+
+"VM Periodic Task Thread" os_prio=0 cpu=1.80ms elapsed=2.18s tid=0x00007d02bc131110 nid=0x4249 waiting on condition  
+
+"VM Thread" os_prio=0 cpu=1.41ms elapsed=2.19s tid=0x00007d02bc10efc0 nid=0x423f runnable  
+
+"G1 Service" os_prio=0 cpu=0.49ms elapsed=2.23s tid=0x00007d02bc0e1e90 nid=0x423e runnable  
+
+"G1 Refine#0" os_prio=0 cpu=0.06ms elapsed=2.23s tid=0x00007d02bc0e0f90 nid=0x423d runnable  
+
+"G1 Conc#0" os_prio=0 cpu=0.03ms elapsed=2.23s tid=0x00007d02bc083ca0 nid=0x423c runnable  
+
+"G1 Main Marker" os_prio=0 cpu=0.05ms elapsed=2.23s tid=0x00007d02bc082d30 nid=0x423b runnable  
+
+"GC Thread#0" os_prio=0 cpu=0.08ms elapsed=2.23s tid=0x00007d02bc071ed0 nid=0x423a runnable  
+
+JNI global refs: 4, weak refs: 0
+
+
+Found one Java-level deadlock:
+=============================
+"juc-billing-1":
+  waiting for ownable synchronizer 0x000000008b91ab00, (a java.util.concurrent.locks.ReentrantLock$NonfairSync),
+  which is held by "juc-billing-2"
+
+"juc-billing-2":
+  waiting for ownable synchronizer 0x000000008b91aad0, (a java.util.concurrent.locks.ReentrantLock$NonfairSync),
+  which is held by "juc-billing-1"
+
+Java stack information for the threads listed above:
+===================================================
+"juc-billing-1":
+	at jdk.internal.misc.Unsafe.park(java.base@17.0.21.1/Native Method)
+	- parking to wait for  <0x000000008b91ab00> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+	at java.util.concurrent.locks.LockSupport.park(java.base@17.0.21.1/LockSupport.java:211)
+	at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@17.0.21.1/AbstractQueuedSynchronizer.java:715)
+	at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@17.0.21.1/AbstractQueuedSynchronizer.java:938)
+	at java.util.concurrent.locks.ReentrantLock$Sync.lock(java.base@17.0.21.1/ReentrantLock.java:153)
+	at java.util.concurrent.locks.ReentrantLock.lock(java.base@17.0.21.1/ReentrantLock.java:322)
+	at GenRealDeadlocks.lambda$main$0(GenRealDeadlocks.java:15)
+	at GenRealDeadlocks$$Lambda$1/0x00007d0244000a08.run(Unknown Source)
+	at java.lang.Thread.run(java.base@17.0.21.1/Thread.java:840)
+"juc-billing-2":
+	at jdk.internal.misc.Unsafe.park(java.base@17.0.21.1/Native Method)
+	- parking to wait for  <0x000000008b91aad0> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)
+	at java.util.concurrent.locks.LockSupport.park(java.base@17.0.21.1/LockSupport.java:211)
+	at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@17.0.21.1/AbstractQueuedSynchronizer.java:715)
+	at java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@17.0.21.1/AbstractQueuedSynchronizer.java:938)
+	at java.util.concurrent.locks.ReentrantLock$Sync.lock(java.base@17.0.21.1/ReentrantLock.java:153)
+	at java.util.concurrent.locks.ReentrantLock.lock(java.base@17.0.21.1/ReentrantLock.java:322)
+	at GenRealDeadlocks.lambda$main$1(GenRealDeadlocks.java:21)
+	at GenRealDeadlocks$$Lambda$2/0x00007d0244000c30.run(Unknown Source)
+	at java.lang.Thread.run(java.base@17.0.21.1/Thread.java:840)
+
+Found 1 deadlock.
+

@@ -43,6 +43,9 @@ class ThreadPoolAnalyzerTest {
                    java.lang.Thread.State: WAITING (on object monitor)
                 \tat java.lang.Object.wait(Native Method)
 
+                "Signal Dispatcher" #4 daemon prio=9 os_prio=0 tid=0x00007f0000001003 nid=0x103 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+
                 "biz-worker-1" #21 prio=5 os_prio=0 tid=0x00007f0000002001 nid=0x201 waiting on condition
                    java.lang.Thread.State: WAITING
                 \tat com.example.Pipe.step5(Pipe.java:50)
@@ -79,7 +82,6 @@ class ThreadPoolAnalyzerTest {
 
     @Test
     void idleMarkerOnlyInFirstSampleDoesNotClaimCrossSampleIdle(@TempDir Path tmp) throws Exception {
-        // Top 5 frames are identical across both dumps, but frame 6 has an idle marker ONLY in sample 1.
         String dump1 = """
                 2026-12-28 10:00:00
                 Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
@@ -91,6 +93,9 @@ class ThreadPoolAnalyzerTest {
                 "Finalizer" #3 daemon prio=8 os_prio=0 tid=0x00007f0000001002 nid=0x102 in Object.wait()
                    java.lang.Thread.State: WAITING (on object monitor)
                 \tat java.lang.Object.wait(Native Method)
+
+                "Signal Dispatcher" #4 daemon prio=9 os_prio=0 tid=0x00007f0000001003 nid=0x103 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
 
                 "pool-worker-1" #21 prio=5 os_prio=0 tid=0x00007f0000002001 nid=0x201 waiting on condition
                    java.lang.Thread.State: WAITING (parking)

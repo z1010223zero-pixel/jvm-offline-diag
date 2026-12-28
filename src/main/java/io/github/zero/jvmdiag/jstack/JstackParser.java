@@ -29,7 +29,7 @@ import java.util.regex.Pattern;
  * Streaming line-numbered parser for HotSpot JDK 17/21 platform-thread jstack -l dumps.
  * Parses monitors (- locked / - waiting to lock), ownable synchronizers
  * (Locked ownable synchronizers: - <0x...> and - parking to wait for <0x...>),
- * and HotSpot deadlock footer lock ownership/wait attributions.
+ * and multiple independent HotSpot deadlock footer sections (DOT-007).
  */
 public final class JstackParser {
 
@@ -173,6 +173,13 @@ public final class JstackParser {
                         inThread = false;
                         inOwnableSync = false;
                     }
+                    // DOT-007: HotSpot emits one "Found one Java-level deadlock:" header per cycle
+                    // and a single "Found N deadlocks." summary line at the end. Flush the prior
+                    // deadlock section before starting the next one so earlier cycles are never lost.
+                    if (inDeadlock) {
+                        flushDeadlockSection(deadlockSections, dlStartLine, dlEndLine,
+                                dlThreads, dlLines, dlWaitingByThread, dlHeldByThread);
+                    }
                     inDeadlock = true;
                     dlStartLine = lineNo;
                     dlEndLine = lineNo;
@@ -222,8 +229,8 @@ public final class JstackParser {
                         }
                     }
                     if (line.matches("^Found \\d+ deadlocks?\\.$")) {
-                        deadlockSections.add(new DeadlockSection(
-                                dlStartLine, dlEndLine, dlThreads, dlLines, dlWaitingByThread, dlHeldByThread));
+                        flushDeadlockSection(deadlockSections, dlStartLine, dlEndLine,
+                                dlThreads, dlLines, dlWaitingByThread, dlHeldByThread);
                         inDeadlock = false;
                         curDlThread = null;
                         curDlWaitObj = null;
@@ -332,8 +339,8 @@ public final class JstackParser {
                     curLocked, curWaiting, curParking, curLockedOwnableSync));
         }
         if (inDeadlock) {
-            deadlockSections.add(new DeadlockSection(
-                    dlStartLine, dlEndLine, dlThreads, dlLines, dlWaitingByThread, dlHeldByThread));
+            flushDeadlockSection(deadlockSections, dlStartLine, dlEndLine,
+                    dlThreads, dlLines, dlWaitingByThread, dlHeldByThread);
         }
 
         if (dumpTimestamp == null) {
@@ -356,6 +363,25 @@ public final class JstackParser {
                 deadlockSections,
                 warnings
         );
+    }
+
+    private static void flushDeadlockSection(
+            List<DeadlockSection> target,
+            int startLine,
+            int endLine,
+            List<String> threads,
+            List<String> rawLines,
+            Map<String, Set<String>> waitingByThread,
+            Map<String, Set<String>> heldByThread
+    ) {
+        int trimmedEnd = endLine;
+        List<String> trimmedLines = new ArrayList<>(rawLines);
+        while (trimmedLines.size() > 1 && trimmedLines.get(trimmedLines.size() - 1).isBlank()) {
+            trimmedLines.remove(trimmedLines.size() - 1);
+            trimmedEnd--;
+        }
+        target.add(new DeadlockSection(
+                startLine, trimmedEnd, threads, trimmedLines, waitingByThread, heldByThread));
     }
 
     private static String extractGroup1(Pattern p, String text) {
