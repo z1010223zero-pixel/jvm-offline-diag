@@ -22,12 +22,15 @@ import java.util.Set;
 /**
  * Item-level UTF-8 budget pruner (DOT-003).
  * Never truncates mid-string and never drops evidence still referenced by findings.
+ * Uses bounded fixed-point convergence so truncation_summary.actual_bytes always equals
+ * the final serialized UTF-8 byte length, including across decimal digit-count boundaries.
  * If the report cannot fit within maxBytes without dropping pinned evidence, switches
  * to compact BUDGET_EXCEEDED mode (withholding conclusions so evidence closure holds).
  */
 public final class BudgetPruner {
 
     public static final int DEFAULT_MAX_BYTES = 12_288;
+    private static final int MAX_FIXED_POINT_ITERS = 8;
 
     private final ObjectMapper mapper;
 
@@ -155,12 +158,30 @@ public final class BudgetPruner {
         );
     }
 
-    private JstackReport updateActualBytes(JstackReport report, int maxBytes, List<String> pruned)
+    /**
+     * Bounded fixed-point convergence for truncation_summary.actual_bytes so it always matches
+     * the final serialized UTF-8 byte length, even across 9->10, 99->100, 999->1000 boundaries.
+     */
+    JstackReport updateActualBytes(JstackReport report, int maxBytes, List<String> pruned)
             throws JsonProcessingException {
-        int size1 = utf8Length(report);
-        JstackReport r1 = withTruncation(report, new TruncationSummary(maxBytes, size1, List.copyOf(pruned)));
-        int size2 = utf8Length(r1);
-        return withTruncation(r1, new TruncationSummary(maxBytes, size2, List.copyOf(pruned)));
+        List<String> immutablePruned = List.copyOf(pruned);
+        JstackReport current = report;
+        int recorded = -1;
+        for (int i = 0; i < MAX_FIXED_POINT_ITERS; i++) {
+            int measured = utf8Length(current);
+            if (measured == recorded) {
+                return current;
+            }
+            recorded = measured;
+            current = withTruncation(current, new TruncationSummary(maxBytes, recorded, immutablePruned));
+        }
+        int finalMeasured = utf8Length(current);
+        if (finalMeasured != recorded) {
+            throw new IllegalStateException(
+                    "actual_bytes failed to converge within " + MAX_FIXED_POINT_ITERS
+                            + " iterations (recorded=" + recorded + ", measured=" + finalMeasured + ")");
+        }
+        return current;
     }
 
     private static JstackReport withTruncation(JstackReport r, TruncationSummary ts) {

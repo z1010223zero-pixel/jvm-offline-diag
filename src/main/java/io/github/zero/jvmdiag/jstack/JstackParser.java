@@ -17,12 +17,19 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Streaming line-numbered parser for HotSpot JDK 17/21 platform-thread jstack -l dumps.
+ * Parses monitors (- locked / - waiting to lock), ownable synchronizers
+ * (Locked ownable synchronizers: - <0x...> and - parking to wait for <0x...>),
+ * and HotSpot deadlock footer lock ownership/wait attributions.
  */
 public final class JstackParser {
 
@@ -40,7 +47,10 @@ public final class JstackParser {
     private static final Pattern LOCKED = Pattern.compile("^\\s+-\\s+locked\\s+<(0x[0-9a-fA-F]+)>");
     private static final Pattern WAITING_TO_LOCK = Pattern.compile("^\\s+-\\s+waiting to lock\\s+<(0x[0-9a-fA-F]+)>");
     private static final Pattern PARKING_TO_WAIT = Pattern.compile("^\\s+-\\s+parking to wait for\\s+<(0x[0-9a-fA-F]+)>");
+    private static final Pattern OWNABLE_SYNC_LOCK = Pattern.compile("^\\s+-\\s+<(0x[0-9a-fA-F]+)>");
     private static final Pattern DEADLOCK_THREAD_LINE = Pattern.compile("^\"([^\"]+)\":\\s*$");
+    private static final Pattern DEADLOCK_WAIT_OBJECT = Pattern.compile("(?:object|ownable synchronizer)\\s+(0x[0-9a-fA-F]+)");
+    private static final Pattern DEADLOCK_HELD_BY = Pattern.compile("which is held by \"([^\"]+)\"");
 
     public static class InputLimitExceededException extends IOException {
         private final String sourceFileId;
@@ -92,6 +102,7 @@ public final class JstackParser {
         int threadIdx = 0;
 
         boolean inThread = false;
+        boolean inOwnableSync = false;
         String curName = null;
         String curTid = null;
         String curNid = null;
@@ -103,12 +114,17 @@ public final class JstackParser {
         List<String> curLocked = null;
         List<String> curWaiting = null;
         List<String> curParking = null;
+        List<String> curLockedOwnableSync = null;
 
         boolean inDeadlock = false;
         int dlStartLine = 0;
         int dlEndLine = 0;
         List<String> dlThreads = null;
         List<String> dlLines = null;
+        Map<String, Set<String>> dlWaitingByThread = null;
+        Map<String, Set<String>> dlHeldByThread = null;
+        String curDlThread = null;
+        String curDlWaitObj = null;
 
         try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
             String line;
@@ -152,14 +168,20 @@ public final class JstackParser {
                     if (inThread) {
                         threads.add(new ParsedThread(
                                 threadIdx++, curName, curTid, curNid, curState,
-                                curStartLine, curEndLine, curRawLines, curFrames, curLocked, curWaiting, curParking));
+                                curStartLine, curEndLine, curRawLines, curFrames,
+                                curLocked, curWaiting, curParking, curLockedOwnableSync));
                         inThread = false;
+                        inOwnableSync = false;
                     }
                     inDeadlock = true;
                     dlStartLine = lineNo;
                     dlEndLine = lineNo;
                     dlThreads = new ArrayList<>();
                     dlLines = new ArrayList<>();
+                    dlWaitingByThread = new LinkedHashMap<>();
+                    dlHeldByThread = new LinkedHashMap<>();
+                    curDlThread = null;
+                    curDlWaitObj = null;
                     dlLines.add(line);
                     continue;
                 }
@@ -167,16 +189,44 @@ public final class JstackParser {
                 if (inDeadlock) {
                     dlLines.add(line);
                     dlEndLine = lineNo;
-                    Matcher dtm = DEADLOCK_THREAD_LINE.matcher(line.trim());
+                    String trimmed = line.trim();
+                    Matcher dtm = DEADLOCK_THREAD_LINE.matcher(trimmed);
                     if (dtm.matches()) {
-                        String tName = dtm.group(1);
-                        if (!dlThreads.contains(tName)) {
-                            dlThreads.add(tName);
+                        curDlThread = dtm.group(1);
+                        curDlWaitObj = null;
+                        if (!dlThreads.contains(curDlThread)) {
+                            dlThreads.add(curDlThread);
+                        }
+                    } else if (curDlThread != null) {
+                        Matcher wmObj = DEADLOCK_WAIT_OBJECT.matcher(line);
+                        if (wmObj.find()) {
+                            curDlWaitObj = wmObj.group(1);
+                            dlWaitingByThread.computeIfAbsent(curDlThread, k -> new LinkedHashSet<>()).add(curDlWaitObj);
+                        }
+                        Matcher heldM = DEADLOCK_HELD_BY.matcher(line);
+                        if (heldM.find() && curDlWaitObj != null) {
+                            String holderName = heldM.group(1);
+                            dlHeldByThread.computeIfAbsent(holderName, k -> new LinkedHashSet<>()).add(curDlWaitObj);
+                        }
+                        Matcher lm = LOCKED.matcher(line);
+                        if (lm.find()) {
+                            dlHeldByThread.computeIfAbsent(curDlThread, k -> new LinkedHashSet<>()).add(lm.group(1));
+                        }
+                        Matcher wm = WAITING_TO_LOCK.matcher(line);
+                        if (wm.find()) {
+                            dlWaitingByThread.computeIfAbsent(curDlThread, k -> new LinkedHashSet<>()).add(wm.group(1));
+                        }
+                        Matcher pm = PARKING_TO_WAIT.matcher(line);
+                        if (pm.find()) {
+                            dlWaitingByThread.computeIfAbsent(curDlThread, k -> new LinkedHashSet<>()).add(pm.group(1));
                         }
                     }
                     if (line.matches("^Found \\d+ deadlocks?\\.$")) {
-                        deadlockSections.add(new DeadlockSection(dlStartLine, dlEndLine, dlThreads, dlLines));
+                        deadlockSections.add(new DeadlockSection(
+                                dlStartLine, dlEndLine, dlThreads, dlLines, dlWaitingByThread, dlHeldByThread));
                         inDeadlock = false;
+                        curDlThread = null;
+                        curDlWaitObj = null;
                     }
                     continue;
                 }
@@ -186,9 +236,11 @@ public final class JstackParser {
                     if (inThread) {
                         threads.add(new ParsedThread(
                                 threadIdx++, curName, curTid, curNid, curState,
-                                curStartLine, curEndLine, curRawLines, curFrames, curLocked, curWaiting, curParking));
+                                curStartLine, curEndLine, curRawLines, curFrames,
+                                curLocked, curWaiting, curParking, curLockedOwnableSync));
                     }
                     inThread = true;
+                    inOwnableSync = false;
                     curName = th.group(1);
                     String rest = th.group(2);
                     curTid = extractGroup1(TID_PATTERN, rest);
@@ -202,30 +254,48 @@ public final class JstackParser {
                     curLocked = new ArrayList<>();
                     curWaiting = new ArrayList<>();
                     curParking = new ArrayList<>();
+                    curLockedOwnableSync = new ArrayList<>();
                     continue;
                 }
 
                 if (inThread) {
                     if (line.isBlank()) {
-                        if (curRawLines.size() == 1 || curRawLines.get(curRawLines.size() - 1).contains("Locked ownable synchronizers")
+                        if (curRawLines.size() == 1 || inOwnableSync
+                                || curRawLines.get(curRawLines.size() - 1).contains("Locked ownable synchronizers")
                                 || curRawLines.get(curRawLines.size() - 1).trim().startsWith("- None")) {
                             threads.add(new ParsedThread(
                                     threadIdx++, curName, curTid, curNid, curState,
-                                    curStartLine, curEndLine, curRawLines, curFrames, curLocked, curWaiting, curParking));
+                                    curStartLine, curEndLine, curRawLines, curFrames,
+                                    curLocked, curWaiting, curParking, curLockedOwnableSync));
                             inThread = false;
+                            inOwnableSync = false;
                         }
                         continue;
                     }
                     if (line.startsWith("JNI global refs:")) {
                         threads.add(new ParsedThread(
                                 threadIdx++, curName, curTid, curNid, curState,
-                                curStartLine, curEndLine, curRawLines, curFrames, curLocked, curWaiting, curParking));
+                                curStartLine, curEndLine, curRawLines, curFrames,
+                                curLocked, curWaiting, curParking, curLockedOwnableSync));
                         inThread = false;
+                        inOwnableSync = false;
                         continue;
                     }
 
                     curRawLines.add(line);
                     curEndLine = lineNo;
+
+                    if (line.trim().startsWith("Locked ownable synchronizers:")) {
+                        inOwnableSync = true;
+                        continue;
+                    }
+                    if (inOwnableSync) {
+                        Matcher osm = OWNABLE_SYNC_LOCK.matcher(line);
+                        if (osm.find()) {
+                            curLockedOwnableSync.add(osm.group(1));
+                        }
+                        continue;
+                    }
 
                     Matcher sm = STATE_PATTERN.matcher(line);
                     if (sm.find()) {
@@ -258,10 +328,12 @@ public final class JstackParser {
         if (inThread) {
             threads.add(new ParsedThread(
                     threadIdx, curName, curTid, curNid, curState,
-                    curStartLine, curEndLine, curRawLines, curFrames, curLocked, curWaiting, curParking));
+                    curStartLine, curEndLine, curRawLines, curFrames,
+                    curLocked, curWaiting, curParking, curLockedOwnableSync));
         }
         if (inDeadlock) {
-            deadlockSections.add(new DeadlockSection(dlStartLine, dlEndLine, dlThreads, dlLines));
+            deadlockSections.add(new DeadlockSection(
+                    dlStartLine, dlEndLine, dlThreads, dlLines, dlWaitingByThread, dlHeldByThread));
         }
 
         if (dumpTimestamp == null) {
@@ -292,9 +364,10 @@ public final class JstackParser {
     }
 
     private static String inferInlineState(String rest) {
-        if (rest.contains("runnable")) {
-            return "RUNNABLE";
-        }
+        if (rest.contains("runnable")) return "RUNNABLE";
+        if (rest.contains("waiting for monitor entry")) return "BLOCKED";
+        if (rest.contains("in Object.wait()")) return "WAITING";
+        if (rest.contains("waiting on condition")) return "WAITING";
         return "UNKNOWN";
     }
 
@@ -302,9 +375,9 @@ public final class JstackParser {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] buf = new byte[8192];
-            try (InputStream is = Files.newInputStream(path)) {
+            try (InputStream in = Files.newInputStream(path)) {
                 int read;
-                while ((read = is.read(buf)) != -1) {
+                while ((read = in.read(buf)) != -1) {
                     md.update(buf, 0, read);
                 }
             }

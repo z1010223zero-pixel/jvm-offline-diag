@@ -23,7 +23,7 @@ import java.util.Map;
  * 3. Refusal and signal consistency:
  *    - comparability.status == INCOMPARABLE => INCOMPARABLE_DUMPS refusal required & NO UNCHANGED_STACK_ACROSS_SAMPLES signal.
  *    - budget_exceeded == true => BUDGET_EXCEEDED refusal required.
- * 4. Final serialized UTF-8 byte size <= maxBytes (when maxBytes > 0).
+ * 4. Final serialized UTF-8 byte size <= maxBytes (when maxBytes > 0) and truncation_summary.actual_bytes == serialized UTF-8 length.
  */
 public final class SemanticValidator {
 
@@ -155,12 +155,16 @@ public final class SemanticValidator {
             errors.add("budget_exceeded is true but refusals lacks BUDGET_EXCEEDED");
         }
 
-        // DOT-003: UTF-8 byte budget check
-        if (maxBytes > 0) {
+        // DOT-003 / Issue #4: UTF-8 byte budget and actual_bytes exactness check
+        if (maxBytes > 0 || report.truncationSummary() != null) {
             try {
                 byte[] utf8 = mapper.writeValueAsString(report).getBytes(StandardCharsets.UTF_8);
-                if (utf8.length > maxBytes) {
+                if (maxBytes > 0 && utf8.length > maxBytes) {
                     errors.add("serialized UTF-8 size " + utf8.length + " exceeds max_bytes " + maxBytes);
+                }
+                if (report.truncationSummary() != null && report.truncationSummary().actualBytes() != utf8.length) {
+                    errors.add("truncation_summary.actual_bytes (" + report.truncationSummary().actualBytes()
+                            + ") does not equal final serialized UTF-8 byte length (" + utf8.length + ")");
                 }
             } catch (JsonProcessingException e) {
                 errors.add("failed to serialize report: " + e.getMessage());

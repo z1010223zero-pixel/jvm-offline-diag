@@ -23,6 +23,11 @@ import java.util.Set;
  * - Runs independently on each dump (DOT-002).
  * - Uses unique per-dump thread instance keys (tid / nid+index / index) as graph nodes so
  *   distinct threads sharing a display name can never fold an acyclic chain into a false cycle (DOT-004).
+ * - Binds JVM deadlock footer participants only when uniquely proven by display name + footer lock IDs;
+ *   never attaches unrelated same-name bystanders or guesses among ambiguous candidates (Issue #3).
+ * - Supports wait-for cycle verification for both traditional monitors (- locked / - waiting to lock)
+ *   and ownable synchronizers (Locked ownable synchronizers: - <0x...> + - parking to wait for <0x...>)
+ *   only when exclusive ownership is explicitly proven in the same dump (Issue #2).
  * - Redacts all exported thread names, summaries, and excerpts when redact=true (DOT-005).
  */
 public final class LockAnalyzer {
@@ -67,25 +72,28 @@ public final class LockAnalyzer {
                 List<String> redactedInvolvedNames = Redactor.redactList(dl.involvedThreads(), redact);
                 List<Map<String, Object>> cycleNodes = new ArrayList<>();
                 List<String> involvedInstanceKeys = new ArrayList<>();
+                List<String> ambiguousBindings = new ArrayList<>();
 
                 for (String tName : dl.involvedThreads()) {
                     List<ParsedThread> matches = byDisplayName.getOrDefault(tName, List.of());
-                    for (ParsedThread pt : matches) {
-                        if (pt.waitingToLockIds().isEmpty() && pt.lockedIds().isEmpty() && matches.size() > 1) {
-                            continue;
-                        }
-                        String tEvId = registerThreadEvidence(dump, pt, redact, evidence);
+                    ParsedThread resolved = resolveFooterThread(tName, matches, dl);
+                    if (resolved != null) {
+                        String tEvId = registerThreadEvidence(dump, resolved, redact, evidence);
                         if (!evIds.contains(tEvId)) {
                             evIds.add(tEvId);
                         }
-                        involvedInstanceKeys.add(threadInstanceKey(pt));
+                        involvedInstanceKeys.add(threadInstanceKey(resolved));
                         Map<String, Object> node = new LinkedHashMap<>();
-                        node.put("thread_name", Redactor.redact(pt.name(), redact));
-                        node.put("tid", pt.tid());
-                        node.put("nid", pt.nid());
-                        node.put("locked_ids", pt.lockedIds());
-                        node.put("waiting_to_lock_ids", pt.waitingToLockIds());
+                        node.put("thread_name", Redactor.redact(resolved.name(), redact));
+                        node.put("tid", resolved.tid());
+                        node.put("nid", resolved.nid());
+                        node.put("locked_ids", resolved.lockedIds());
+                        node.put("locked_ownable_synchronizer_ids", resolved.lockedOwnableSynchronizerIds());
+                        node.put("waiting_to_lock_ids", resolved.waitingToLockIds());
+                        node.put("parking_to_wait_ids", resolved.parkingToWaitIds());
                         cycleNodes.add(node);
+                    } else if (matches.size() > 1) {
+                        ambiguousBindings.add(Redactor.redact(tName, redact));
                     }
                 }
 
@@ -93,6 +101,12 @@ public final class LockAnalyzer {
                 details.put("source_file_id", dump.sourceFileId());
                 details.put("involved_threads", redactedInvolvedNames);
                 details.put("cycle_nodes", cycleNodes);
+                if (!ambiguousBindings.isEmpty()) {
+                    details.put("ambiguous_thread_bindings", ambiguousBindings);
+                    details.put("binding_note",
+                            "One or more footer thread names matched multiple threads without unique lock-ID disambiguation; "
+                                    + "trusted JVM footer evidence is retained without guessing thread instances.");
+                }
 
                 facts.add(new ConfirmedFact(
                         "JVM_REPORTED_DEADLOCK",
@@ -101,28 +115,50 @@ public final class LockAnalyzer {
                         details,
                         evIds
                 ));
-                if (!involvedInstanceKeys.isEmpty()) {
+                if (ambiguousBindings.isEmpty() && !involvedInstanceKeys.isEmpty()) {
                     reportedDeadlockKeys.add(sortedKey(involvedInstanceKeys));
                 }
             }
 
-            // 2. Verified wait-for lock cycle detection keyed by unique per-dump thread instance key (DOT-004)
-            Map<String, ParsedThread> lockHolders = new HashMap<>();
+            // 2. Verified wait-for lock cycle detection keyed by unique per-dump thread instance key (DOT-004 & Issue #2)
+            Map<String, ParsedThread> monitorHolders = new HashMap<>();
+            Map<String, ParsedThread> ownableSyncHolders = new HashMap<>();
             for (ParsedThread t : dump.threads()) {
                 for (String lockId : t.lockedIds()) {
-                    lockHolders.put(lockId, t);
+                    monitorHolders.put(lockId, t);
+                }
+                for (String syncId : t.lockedOwnableSynchronizerIds()) {
+                    ownableSyncHolders.put(syncId, t);
                 }
             }
             Map<String, ParsedThread> waitNext = new HashMap<>();
             Map<String, String> waitLockId = new HashMap<>();
+            Map<String, String> waitEdgeType = new HashMap<>();
             for (ParsedThread t : dump.threads()) {
                 String tKey = threadInstanceKey(t);
+                boolean edgeFound = false;
                 for (String wLock : t.waitingToLockIds()) {
-                    ParsedThread holder = lockHolders.get(wLock);
+                    ParsedThread holder = monitorHolders.get(wLock);
                     if (holder != null && !threadInstanceKey(holder).equals(tKey)) {
                         waitNext.put(tKey, holder);
                         waitLockId.put(tKey, wLock);
+                        waitEdgeType.put(tKey, "monitor");
+                        edgeFound = true;
                         break;
+                    }
+                }
+                if (!edgeFound) {
+                    // Only infer ownable-synchronizer wait edge when another thread explicitly proves
+                    // exclusive ownership of the exact same synchronizer instance in Locked ownable synchronizers.
+                    // ConditionObject / BlockingQueue / Semaphore / unowned parks have no owner and are never edges.
+                    for (String pLock : t.parkingToWaitIds()) {
+                        ParsedThread holder = ownableSyncHolders.get(pLock);
+                        if (holder != null && !threadInstanceKey(holder).equals(tKey)) {
+                            waitNext.put(tKey, holder);
+                            waitLockId.put(tKey, pLock);
+                            waitEdgeType.put(tKey, "ownable_synchronizer");
+                            break;
+                        }
                     }
                 }
             }
@@ -151,6 +187,7 @@ public final class LockAnalyzer {
                             List<String> cycleDisplayNames = new ArrayList<>();
                             List<Map<String, Object>> cycleInstances = new ArrayList<>();
                             List<String> locks = new ArrayList<>();
+                            Set<String> edgeTypes = new LinkedHashSet<>();
                             for (String cKey : cycleKeys) {
                                 ParsedThread pt = byInstanceKey.get(cKey);
                                 if (pt != null) {
@@ -166,12 +203,16 @@ public final class LockAnalyzer {
                                 if (waitLockId.containsKey(cKey)) {
                                     locks.add(waitLockId.get(cKey));
                                 }
+                                if (waitEdgeType.containsKey(cKey)) {
+                                    edgeTypes.add(waitEdgeType.get(cKey));
+                                }
                             }
                             Map<String, Object> details = new LinkedHashMap<>();
                             details.put("source_file_id", dump.sourceFileId());
                             details.put("cycle_threads", cycleDisplayNames);
                             details.put("cycle_thread_instances", cycleInstances);
                             details.put("cycle_lock_ids", locks);
+                            details.put("lock_edge_types", new ArrayList<>(edgeTypes));
                             facts.add(new ConfirmedFact(
                                     "VERIFIED_LOCK_CYCLE",
                                     "Verified closed wait-for lock cycle in " + dump.sourceFileId()
@@ -193,7 +234,7 @@ public final class LockAnalyzer {
             }
         }
 
-        // 3. Lock contention top-N on latest dump
+        // 3. Lock contention top-N on latest dump (traditional monitors)
         List<LockContentionItem> contention = new ArrayList<>();
         if (!dumps.isEmpty()) {
             ParsedDump latest = dumps.get(dumps.size() - 1);
@@ -233,6 +274,55 @@ public final class LockAnalyzer {
         return new LockAnalysisResult(facts, contention, evidence);
     }
 
+    /**
+     * Resolves a JVM deadlock footer thread display name to a unique ParsedThread instance.
+     * - If exactly 1 thread has that display name, returns it.
+     * - If multiple threads share the display name, requires exact lock-ID match against
+     *   the footer's waited/held lock IDs for that name and returns a candidate ONLY if
+     *   exactly 1 candidate matches; otherwise returns null (explicit ambiguity, no guessing).
+     */
+    private static ParsedThread resolveFooterThread(
+            String displayName,
+            List<ParsedThread> candidates,
+            DeadlockSection dl
+    ) {
+        if (candidates.isEmpty()) {
+            return null;
+        }
+        if (candidates.size() == 1) {
+            return candidates.get(0);
+        }
+        Set<String> expectedWaits = dl.waitingLocksByThread().getOrDefault(displayName, Set.of());
+        Set<String> expectedHolds = dl.heldLocksByThread().getOrDefault(displayName, Set.of());
+        if (expectedWaits.isEmpty() && expectedHolds.isEmpty()) {
+            return null;
+        }
+        List<ParsedThread> proven = new ArrayList<>();
+        for (ParsedThread pt : candidates) {
+            boolean waitsOk = true;
+            for (String w : expectedWaits) {
+                if (!pt.waitingToLockIds().contains(w) && !pt.parkingToWaitIds().contains(w)) {
+                    waitsOk = false;
+                    break;
+                }
+            }
+            if (!waitsOk) {
+                continue;
+            }
+            boolean holdsOk = true;
+            for (String h : expectedHolds) {
+                if (!pt.lockedIds().contains(h) && !pt.lockedOwnableSynchronizerIds().contains(h)) {
+                    holdsOk = false;
+                    break;
+                }
+            }
+            if (holdsOk) {
+                proven.add(pt);
+            }
+        }
+        return proven.size() == 1 ? proven.get(0) : null;
+    }
+
     public static String threadInstanceKey(ParsedThread thread) {
         if (thread.tid() != null && !thread.tid().isBlank()) {
             return "tid:" + thread.tid();
@@ -250,28 +340,25 @@ public final class LockAnalyzer {
             Map<String, EvidenceItem> evidenceRegistry
     ) {
         String evId = "ev-" + dump.sourceFileId() + "-t" + thread.index();
-        evidenceRegistry.computeIfAbsent(evId, k -> new EvidenceItem(
-                evId,
-                dump.sourceFileId(),
-                dump.dumpTimestampRaw(),
-                List.of(thread.startLine(), thread.endLine()),
-                Redactor.redact(thread.name(), redact),
-                thread.nid(),
-                Redactor.redact(joinBounded(thread.rawLines(), 14), redact)
-        ));
+        if (!evidenceRegistry.containsKey(evId)) {
+            String excerpt = Redactor.redact(joinBounded(thread.rawLines(), 10), redact);
+            evidenceRegistry.put(evId, new EvidenceItem(
+                    evId,
+                    dump.sourceFileId(),
+                    dump.dumpTimestampRaw(),
+                    List.of(thread.startLine(), thread.endLine()),
+                    Redactor.redact(thread.name(), redact),
+                    thread.nid(),
+                    excerpt
+            ));
+        }
         return evId;
     }
 
-    private static String sortedKey(List<String> keys) {
-        List<String> copy = new ArrayList<>(keys);
-        copy.sort(String::compareTo);
-        return String.join("|", copy);
-    }
-
     private static String joinBounded(List<String> lines, int maxLines) {
-        int limit = Math.min(lines.size(), maxLines);
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < limit; i++) {
+        int n = Math.min(maxLines, lines.size());
+        for (int i = 0; i < n; i++) {
             if (i > 0) sb.append('\n');
             sb.append(lines.get(i));
         }
@@ -279,5 +366,11 @@ public final class LockAnalyzer {
             sb.append("\n... (").append(lines.size() - maxLines).append(" more lines)");
         }
         return sb.toString();
+    }
+
+    private static String sortedKey(List<String> items) {
+        List<String> copy = new ArrayList<>(items);
+        copy.sort(String::compareTo);
+        return String.join("|", copy);
     }
 }

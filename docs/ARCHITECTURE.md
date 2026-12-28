@@ -19,12 +19,19 @@ Every CLI report separates findings into three mutually exclusive buckets:
 
 1. **`confirmed_facts`**
    - Reserved exclusively for deterministically verifiable JVM facts.
-   - Phase 1: `JVM_REPORTED_DEADLOCK` (from HotSpot's deadlock section) or `VERIFIED_LOCK_CYCLE` (closed wait-for cycle verified from `- locked` / `- waiting to lock` edges within the same dump, keyed strictly by unique per-dump thread instance key rather than display name).
+   - Phase 1:
+     - `JVM_REPORTED_DEADLOCK` (from HotSpot's deadlock footer). When multiple threads in the same dump share a display name, footer participants are bound to a specific thread instance **only** when the footer's lock object/synchronizer IDs uniquely prove a single candidate; unrelated same-name bystanders are never attached, and unresolvable duplicate names are recorded explicitly in `ambiguous_thread_bindings` while retaining the trusted footer evidence without guessing.
+     - `VERIFIED_LOCK_CYCLE` (closed wait-for cycle within the same dump, keyed strictly by unique per-dump thread instance key rather than display name). Supports:
+       - Traditional monitor wait-for edges (`- waiting to lock <0x...>` -> `- locked <0x...>`), and
+       - Ownable synchronizer wait-for edges (`- parking to wait for <0x...>` -> `Locked ownable synchronizers: - <0x...>` from `jstack -l`), **only** when another thread in the same dump explicitly proves exclusive ownership of the exact same synchronizer instance.
+     - **Explicit Non-Deadlock / Refusal Boundary (Issue #2)**: Unowned `parking to wait for` frames (such as `ConditionObject`, `BlockingQueue`, `Semaphore`, `CountDownLatch`, or plain `jstack` captured without `-l`), healthy waiting, and acyclic wait chains are **never** inferred as deadlocks.
    - **Independent reporting rule**: Single-dump verified deadlocks are still reported in `confirmed_facts` even when multi-dump comparability is `INCOMPARABLE`.
 2. **`signals`**
    - Objective, repeatable observations requiring additional runtime/code context before concluding a fault.
    - Phase 1: `UNCHANGED_STACK_ACROSS_SAMPLES` (only emitted when `comparability.status == COMPARABLE` and `>= 2` independent samples exist).
-   - **Idle-worker classification**: Workers matching known idle patterns (`ThreadPoolExecutor.getTask`, `LinkedBlockingQueue.take`, `SynchronousQueue.transfer`, `ForkJoinPool.awaitWork`, `EPoll.wait`, etc.) are tagged `likely_idle_worker: true` and must never be reported as hung threads.
+   - **Cross-sample state & idle evidence scope (Issue #5)**:
+     - Top-5 stack equality across samples is preserved even when thread states vary across samples; `details` reports `observed_states`, `state_sequences`, `state_consistent_across_samples`, `evidence_scope`, and sets `thread_state` to `"MIXED"` when multiple states are observed (never summarizing a multi-sample group with only sample 0's state).
+     - `likely_idle_worker: true` is set **only** when **every** matched sample in the series matches a known idle marker (`ThreadPoolExecutor.getTask`, `LinkedBlockingQueue.take`, `SynchronousQueue.transfer`, `ForkJoinPool.awaitWork`, `EPoll.wait`, etc.) and is not `BLOCKED`; an idle marker that disappears in a later sample never triggers a cross-sample idle classification.
    - **RUNNABLE caution**: `RUNNABLE` state in `jstack` does not prove active CPU consumption.
 3. **`refusals`**
    - Explicit machine-readable refusal codes (all emitted as schema-compliant, `SemanticValidator`-verified JSON on stdout with exit code `0`, within `--max-bytes`):
@@ -43,10 +50,11 @@ JSON Schema structural validation alone cannot detect dangling references or con
    - `k == evidence[k].evidence_id`
    - `evidence[k].source_file_id` exists in `inputs[]`
    - `raw_line_range` is `[start, end]` with `1 <= start <= end <= inputs[source_file_id].line_count`
-4. Refusal & signal consistency (DOT-003):
+4. Refusal, signal & budget consistency (DOT-003 / Issue #4):
    - `comparability.status == INCOMPARABLE` requires `INCOMPARABLE_DUMPS` in `refusals` and forbids `UNCHANGED_STACK_ACROSS_SAMPLES` in `signals`.
    - `budget_exceeded == true` requires `BUDGET_EXCEEDED` in `refusals`.
    - Final serialized UTF-8 byte length written to `stdout` MUST be `<= max_bytes`.
+   - Whenever `truncation_summary` is present, `truncation_summary.actual_bytes` MUST exactly equal the final serialized UTF-8 byte length (guaranteed via bounded fixed-point convergence across decimal digit boundaries).
 
 ## 5. Cross-Dump Comparability & Independent Sampling Gate (DOT-002)
 
@@ -61,18 +69,19 @@ Before emitting any cross-dump signal (`>= 2` input files), `ComparabilityChecke
 
 If any check fails, `comparability.status` is `INCOMPARABLE`, `INCOMPARABLE_DUMPS` is emitted, and cross-dump signals are suppressed while single-dump verified deadlocks remain reported.
 
-## 6. Item-Level Budget & Compact `BUDGET_EXCEEDED` Mode (DOT-003)
+## 6. Item-Level Budget & Compact `BUDGET_EXCEEDED` Mode (DOT-003 & Issue #4)
 
 - Default UTF-8 budget: `--max-bytes 12288`.
 - `Main.java` writes the exact serialized UTF-8 `byte[]` directly to `stdout` (`out.write(utf8); out.flush();`) without appending an extra `println` line separator, so actual `stdout` byte length strictly satisfies `<= max_bytes` even at exact-boundary budgets.
+- `BudgetPruner.updateActualBytes` uses bounded fixed-point convergence (max 8 iterations) so `truncation_summary.actual_bytes` always equals the exact final serialized UTF-8 byte length even across decimal digit-count jumps (`9 -> 10`, `99 -> 100`, `999 -> 1000`, `9999 -> 10000`).
 - Pruning operates strictly at **complete JSON item granularity** (never mid-string truncation):
   - Pass 1: Drop unreferenced `summary.thread_pools`.
   - Pass 2: Drop optional `summary.lock_contention_top` and unreferenced `evidence` entries (pinned evidence referenced by `confirmed_facts`/`signals`/`refusals` is never dropped).
   - Pass 3 (Compact `BUDGET_EXCEEDED` mode): If still `> max_bytes`, withhold `confirmed_facts`, `signals`, and `evidence` completely, set `budget_exceeded: true`, emit `BUDGET_EXCEEDED` refusal with `evidence_ids: []`, and assert final UTF-8 byte length `<= max_bytes`.
 
-## 7. Security, Redaction & Resource Limits (DOT-005 & DOT-006)
+## 7. Security, Redaction & Resource Limits (DOT-005, DOT-006 & Issue #1)
 
-- **Default Redaction (`--redact`)**: Applied consistently across **all** exported report text fields (JVM banner, thread/pool names, lock contention details, confirmed fact/signal/refusal summaries, comparability check details, warnings, and evidence frames/lines). Masks URLs, email addresses, IPv4/IPv6 addresses, absolute Unix/Windows path prefixes, secret/credential key-values, and Bearer/JWT/token prefixes while preserving Java package/class/method names, source line numbers, lock IDs, and `nid`/`tid`.
+- **Default Redaction (`--redact`)**: Applied consistently across **all** exported report text fields (JVM banner, thread/pool names, lock contention details, confirmed fact/signal/refusal summaries, comparability check details, warnings, and evidence frames/lines). Masks URLs, userinfo URIs, email addresses, IPv4 and full/compressed IPv6 addresses, absolute Unix/Windows path prefixes, PEM private key blocks, authentication headers/schemes (`Bearer`, `Basic`, `Digest`, `ApiKey`, `Token`, `Cookie`/`Set-Cookie`, `X-Api-Key`/`X-Auth-Token`), secret/credential key-values, and common token prefixes while preserving Java package/class/method names, timestamps, source line numbers, lock IDs, and `nid`/`tid`.
 - **Parser Guardrails**: Configurable caps on input file size (`--max-file-bytes`, default 50 MiB) and line count (`--max-lines`, default 500,000), returning machine-readable `INPUT_LIMIT_EXCEEDED` JSON on violation.
 - **Cloud Agent Trust Boundary**: Running an offline CLI with redaction **does not make a cloud-hosted Coding Agent offline**. Redacted summaries and local source code read by the Agent may still be transmitted to the model provider. `SKILL.md` is workflow guidance only and is never a security boundary.
 

@@ -2,6 +2,8 @@ package io.github.zero.jvmdiag.model;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * Internal parsed representation of a single jstack -l dump with 1-indexed line ranges.
@@ -31,13 +33,43 @@ public record ParsedDump(
             List<String> stackFrames,
             List<String> lockedIds,
             List<String> waitingToLockIds,
-            List<String> parkingToWaitIds
-    ) {}
+            List<String> parkingToWaitIds,
+            List<String> lockedOwnableSynchronizerIds
+    ) {
+        public ParsedThread(
+                int index,
+                String name,
+                String tid,
+                String nid,
+                String state,
+                int startLine,
+                int endLine,
+                List<String> rawLines,
+                List<String> stackFrames,
+                List<String> lockedIds,
+                List<String> waitingToLockIds,
+                List<String> parkingToWaitIds
+        ) {
+            this(index, name, tid, nid, state, startLine, endLine, rawLines, stackFrames,
+                    lockedIds, waitingToLockIds, parkingToWaitIds, List.of());
+        }
+    }
 
     public record DeadlockSection(
             int startLine,
             int endLine,
             List<String> involvedThreads,
-            List<String> rawLines
-    ) {}
+            List<String> rawLines,
+            Map<String, Set<String>> waitingLocksByThread,
+            Map<String, Set<String>> heldLocksByThread
+    ) {
+        public DeadlockSection(
+                int startLine,
+                int endLine,
+                List<String> involvedThreads,
+                List<String> rawLines
+        ) {
+            this(startLine, endLine, involvedThreads, rawLines, Map.of(), Map.of());
+        }
+    }
 }
