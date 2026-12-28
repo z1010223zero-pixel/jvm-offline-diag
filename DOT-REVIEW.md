@@ -102,7 +102,7 @@
 
 本轮除独立审计更新外，#2 已补证据结案，#1/#5 补证据保持 OPEN。真实 JDK21 输入及 Coding Agent 端到端未测，诊断契约暂不冻结。
 
-## 审核记录 006 · 2026-12-28 20:12（UTC+8）
+## 审核记录 006 · 2026-12-28 19:12（UTC+8）
 
 审核对象：[main@9fd7e91](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/9fd7e91ae3993f9e06824583fa55e209af755ce7)，完整 SHA `9fd7e91ae3993f9e06824583fa55e209af755ce7`；独立模型 GPT-6.2 Astra Ultra。相对前轮向前 1、落后 0，14 文件；基础保护与审计链核实。[精确 CI 52281191130/job 161681628460](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52281191130/job/161681628460) 原始日志：Temurin17.0.21+2、40/40，10 份实际 CLI JSON 结构验证，1200B 限额实出 1182B、超限拒判 754B、BT05 5813B、BT06 8939B，固定 TDA 3.2 对照通过。11 份实际被调用的独立输入均 OpenJDK17 捕获格式；未验证 JDK21 输入/运行矩阵或真实 Agent，未本地重跑。
 
