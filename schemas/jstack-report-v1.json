@@ -92,6 +92,7 @@
               "check": {
                 "type": "string",
                 "enum": [
+                  "UNIQUE_INDEPENDENT_SAMPLES",
                   "JVM_HEADER_MATCH",
                   "TIMESTAMP_MONOTONIC",
                   "TIME_WINDOW_WITHIN_LIMIT",

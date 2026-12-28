@@ -1,0 +1,7 @@
+{
+  "scenario": "healthy_idle_pool_with_progress_between_captures",
+  "completed_tasks_at_dump1": 8,
+  "completed_tasks_at_dump2": 20,
+  "completed_tasks_at_dump3": 36,
+  "captured_utc": "2026-12-28T05:33:39.007898344Z"
+}

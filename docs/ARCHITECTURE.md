@@ -4,68 +4,81 @@
 
 | Layer | Input | Responsibilities | Explicitly Forbidden |
 | :--- | :--- | :--- | :--- |
-| **Deterministic Layer (CLI)** | Raw offline files (`jstack -l`, future GC logs / folded stacks) | Streaming parse, exact counts, lock cycle verification, cross-dump comparability checks, thread-pool grouping, redaction, item-level budget pruning | Causal leaps ("memory leak confirmed", "thread pool hung" from stack equality alone), business code speculation |
+| **Deterministic Layer (CLI)** | Raw offline files (`jstack -l`, future GC logs / folded stacks) | Streaming parse, exact counts, lock cycle verification, cross-dump comparability checks, thread-pool grouping, redaction, item-level budget pruning, post-prune semantic validation | Causal leaps ("memory leak confirmed", "thread pool hung" from stack equality alone), business code speculation |
 | **Reasoning Layer (`SKILL.md` + Coding Agent)** | Compact JSON report + local project source code | Interpret structured facts/signals, search local source code for implicated business frames, propose code-level hypotheses and verification steps | Reading raw multi-MB dumps directly to hand-count metrics, overriding CLI `refusals`, fabricating code or unverified root causes |
 
-## 2. Three-Tier Diagnostic Output Model
+## 2. Build, Runtime & Input Matrix
 
-To prevent statistical signals from being misreported as confirmed faults, every CLI report separates findings into three mutually exclusive buckets:
+- **CLI Build & Runtime**: Java 17 (`maven.compiler.release=17`).
+- **Phase 1 Input Scope**: HotSpot JDK 17 and JDK 21 **traditional platform-thread** `jstack -l` dumps.
+- **Explicit Limitation**: Virtual-thread lock/carrier pinning detection in JDK 21+ is **not** supported in Phase 1.
+
+## 3. Three-Tier Diagnostic Output Model
+
+Every CLI report separates findings into three mutually exclusive buckets:
 
 1. **`confirmed_facts`**
    - Reserved exclusively for deterministically verifiable JVM facts.
-   - Phase 1 examples: JVM-reported Java-level deadlock (`Found one Java-level deadlock`), or a closed lock wait cycle verified from `- locked <id>` and `- waiting to lock <id>` edges within the same dump.
+   - Phase 1: `JVM_REPORTED_DEADLOCK` (from HotSpot's deadlock section) or `VERIFIED_LOCK_CYCLE` (closed wait-for cycle verified from `- locked` / `- waiting to lock` edges within the same dump).
+   - **Independent reporting rule**: Single-dump verified deadlocks are still reported in `confirmed_facts` even when multi-dump comparability is `INCOMPARABLE`.
 2. **`signals`**
-   - Objective, repeatable observations that require additional runtime/code context before concluding a fault.
-   - Phase 1 example: `unchanged_stack_across_samples` (replaces the misleading `stuck_threads` label).
-   - **Idle-worker classification**: Workers matching known idle patterns (e.g., `ThreadPoolExecutor.getTask`, `LinkedBlockingQueue.take`, `SynchronousQueue.transfer`, `ForkJoinPool.awaitWork`, `EPoll.wait`) are explicitly tagged `likely_idle_worker: true` and must never be flagged as hung threads solely due to identical stacks across samples.
-   - **RUNNABLE caution**: `RUNNABLE` state in `jstack` does not prove active CPU consumption (e.g., blocking socket read/accept or native I/O); signals must never claim CPU saturation from `jstack` alone.
+   - Objective, repeatable observations requiring additional runtime/code context before concluding a fault.
+   - Phase 1: `UNCHANGED_STACK_ACROSS_SAMPLES` (only emitted when `comparability.status == COMPARABLE` and `>= 2` independent samples exist).
+   - **Idle-worker classification**: Workers matching known idle patterns (`ThreadPoolExecutor.getTask`, `LinkedBlockingQueue.take`, `SynchronousQueue.transfer`, `ForkJoinPool.awaitWork`, `EPoll.wait`, etc.) are tagged `likely_idle_worker: true` and must never be reported as hung threads.
+   - **RUNNABLE caution**: `RUNNABLE` state in `jstack` does not prove active CPU consumption.
 3. **`refusals`**
-   - Explicit machine-readable refusal codes when the tool cannot safely conclude:
-     - `INCOMPARABLE_DUMPS`: Dumps appear to come from different JVM instances, have non-monotonic timestamps, or exceed the configured comparability time window.
-     - `INSUFFICIENT_EVIDENCE`: E.g., threads show identical stacks across N samples, but no lock contention chain, queue depth, or task-progress telemetry is present to distinguish a real hang from normal waiting or repeated fast work.
-     - `INPUT_LIMIT_EXCEEDED`: Input file exceeds configured byte/line safety limits.
-     - `BUDGET_EXCEEDED`: Output exceeds the JSON budget even after pruning unreferenced low-priority items; conclusions are withheld rather than dropping supporting evidence.
+   - Explicit machine-readable refusal codes:
+     - `INCOMPARABLE_DUMPS`: Cross-dump comparability gate failed (duplicate files, non-increasing/identical timestamps, header mismatch, window exceeded, or resident-thread identity mismatch).
+     - `INSUFFICIENT_EVIDENCE`: Non-idle threads show unchanged stacks across samples, but no verified deadlock, lock contention chain, queue depth, or task-progress telemetry exists.
+     - `INPUT_LIMIT_EXCEEDED`: Input file exceeds configured byte or line safety limits.
+     - `BUDGET_EXCEEDED`: Output exceeds `max_bytes` even after pruning unreferenced optional sections; conclusions are withheld rather than dropping pinned evidence.
 
-## 3. Stable Evidence Reference Contract
+## 4. Stable Evidence Reference Contract & Post-Prune Semantic Validation (DOT-001)
 
-Array index references (such as `top_stacks[0]`) break under re-sorting or truncation and are prohibited.
+JSON Schema structural validation alone cannot detect dangling references or contradictory states. `SemanticValidator` executes **after** sorting, redaction, and budget pruning and enforces:
 
-Every entry in `confirmed_facts`, `signals`, and `refusals` must reference one or more stable `evidence_id` values (e.g., `ev-d1-t0042`). Each `evidence_id` resolves in the top-level `evidence` registry to:
+1. Every `evidence_id` referenced in `confirmed_facts`, `signals`, `refusals`, and `summary.lock_contention_top` MUST exist in `evidence`.
+2. Every `confirmed_facts` and `signals` item MUST carry at least one `evidence_id` (input/budget/incomparable refusals may carry `evidence_ids: []` and must never fabricate line ranges).
+3. Every map entry `evidence[k]` MUST satisfy:
+   - `k == evidence[k].evidence_id`
+   - `evidence[k].source_file_id` exists in `inputs[]`
+   - `raw_line_range` is `[start, end]` with `1 <= start <= end <= inputs[source_file_id].line_count`
+4. Refusal & signal consistency (DOT-003):
+   - `comparability.status == INCOMPARABLE` requires `INCOMPARABLE_DUMPS` in `refusals` and forbids `UNCHANGED_STACK_ACROSS_SAMPLES` in `signals`.
+   - `budget_exceeded == true` requires `BUDGET_EXCEEDED` in `refusals`.
+   - Final serialized UTF-8 byte length MUST be `<= max_bytes`.
 
-- `evidence_id`: Stable deterministic identifier.
-- `source_file_id`: Maps to `inputs[].source_file_id` (with `file_hash_sha256`).
-- `dump_timestamp`: Parsed timestamp string from the dump header (or `null` if absent).
-- `raw_line_range`: Exact 1-indexed inclusive `[start_line, end_line]` in the original source file, preserved identically after redaction so engineers can audit the raw file directly.
-- `excerpt`: Redacted, bounded snippet of the relevant lines.
+## 5. Cross-Dump Comparability & Independent Sampling Gate (DOT-002)
 
-## 4. Item-Level Budget & Safe Truncation Policy
+Before emitting any cross-dump signal (`>= 2` input files), `ComparabilityChecker` evaluates five mandatory checks without silently reordering inputs:
 
-- Default output budget is configurable (e.g., `--max-bytes 12288`).
-- Pruning operates strictly at **complete JSON item granularity**—never mid-string truncation that breaks JSON validity or drops stack lines silently.
-- **Protected evidence invariant**: Any `evidence` record referenced by `confirmed_facts`, `signals`, or `refusals` is pinned and may **not** be pruned.
-- If the report still exceeds the budget after dropping unreferenced summary details, the CLI sets `budget_exceeded: true`, emits a `BUDGET_EXCEEDED` refusal, and provides a compact index rather than emitting conclusions with missing evidence.
+1. **`UNIQUE_INDEPENDENT_SAMPLES`**: All inputs must have distinct `file_hash_sha256` digests (rejects repeated upload of the same dump).
+2. **`JVM_HEADER_MATCH`**: Non-empty, identical `Full thread dump ...` JVM banner across all inputs.
+3. **`TIMESTAMP_MONOTONIC`**: All dump header timestamps must exist and be **strictly increasing** (`ts[i] > ts[i-1]`), rejecting reverse order and identical timestamps.
+4. **`TIME_WINDOW_WITHIN_LIMIT`**: Total span `ts[last] - ts[first] <= max_window_minutes` (default `30`).
+5. **`RESIDENT_THREAD_CONTINUITY`**: Extracts resident system threads (`Reference Handler`, `Finalizer`, `Signal Dispatcher`, `Notification Thread`, `Common-Cleaner`, `Service Thread`, `VM Thread`, `GC Thread#0`) with non-empty `nid`. Requires `>= 2` resident threads per dump and 100% `nid` identity match for shared resident threads across all dumps (rejects different JVM processes, restarts, or stripped dumps lacking JVM identity).
 
-## 5. Cross-Dump Comparability Gate (`jstack`)
+If any check fails, `comparability.status` is `INCOMPARABLE`, `INCOMPARABLE_DUMPS` is emitted, and cross-dump signals are suppressed while single-dump verified deadlocks remain reported.
 
-Before performing multi-dump diffing (`>= 2` files), the CLI executes mandatory comparability checks:
+## 6. Item-Level Budget & Compact `BUDGET_EXCEEDED` Mode (DOT-003)
 
-1. **JVM Header Consistency**: Compare JVM banner/version line (e.g., `Full thread dump OpenJDK 64-Bit Server VM ...`). Mismatch -> `INCOMPARABLE_DUMPS`.
-2. **Timestamp Presence & Window**: Verify dump header timestamps exist, are strictly non-decreasing (after sorting or in input order), and total span is within `--max-window-minutes` (default `30`). Missing timestamps or excessive gap -> `INCOMPARABLE_DUMPS`.
-3. **Process Continuity Fingerprint**: Compare resident system threads (`Reference Handler`, `Finalizer`, `Signal Dispatcher`, `Notification Thread`, `VM Thread`) `tid`/`nid` stability and overall thread-set overlap. Zero resident-thread identity overlap across dumps indicates different JVM processes -> `INCOMPARABLE_DUMPS`.
+- Default UTF-8 budget: `--max-bytes 12288`.
+- Pruning operates strictly at **complete JSON item granularity** (never mid-string truncation):
+  - Pass 1: Drop unreferenced `summary.thread_pools`.
+  - Pass 2: Drop optional `summary.lock_contention_top` and unreferenced `evidence` entries (pinned evidence referenced by `confirmed_facts`/`signals`/`refusals` is never dropped).
+  - Pass 3 (Compact `BUDGET_EXCEEDED` mode): If still `> max_bytes`, withhold `confirmed_facts`, `signals`, and `evidence` completely, set `budget_exceeded: true`, emit `BUDGET_EXCEEDED` refusal with `evidence_ids: []`, and assert final UTF-8 byte length `<= max_bytes`.
 
-## 6. Security, Redaction & Resource Limits
+## 7. Security, Redaction & Resource Limits
 
-- **Default Redaction (`--redact` enabled by default)**: Masks absolute filesystem path prefixes, IPv4/IPv6 addresses, hostnames, and common credential/token patterns while preserving Java package/class/method names and source line numbers.
-- **Parser Resource Guardrails**: Hard configurable caps on input file size (default 50 MB), line count, and thread count; future XML/SVG parsers (if ever added) must disable external entities (XXE) and bound DOM/stream memory.
-- **Cloud Agent Trust Boundary**: Running an offline CLI with redaction **does not make a cloud-hosted Coding Agent offline**. Redacted summaries and local source code read by the Agent may still be transmitted to the model provider. `SKILL.md` is operational guidance only and must never be treated as a security enforcement mechanism.
+- **Default Redaction (`--redact`)**: Masks IPv4 addresses, absolute Unix/Windows path prefixes, and common credential/token key-values while preserving Java package/class/method names, source line numbers, lock IDs, and `nid`/`tid`.
+- **Parser Guardrails**: Configurable caps on input file size (default 50 MiB) and line count (default 500,000).
+- **Cloud Agent Trust Boundary**: Running an offline CLI with redaction **does not make a cloud-hosted Coding Agent offline**. Redacted summaries and local source code read by the Agent may still be transmitted to the model provider. `SKILL.md` is workflow guidance only and is never a security boundary.
 
-## 7. Reserved Metric Definitions (Phase 2 & Phase 3)
+## 8. Reserved Metric Definitions (Phase 2 & Phase 3)
 
 - **Phase 2 — GC Logs (HotSpot JDK 17 Unified G1 first)**:
-  - Never mix G1 Mixed GC (partial old-region evacuation) with Full GC in the same linear trend series. Compute comparable series strictly grouped by `(collector, gc_event_type)`.
-  - Trend detection only emits a signal (`SUSPECTED_SUSTAINED_GROWTH_REQUIRES_VERIFICATION`); old-gen occupancy, live reachable set, and business memory leak are distinct concepts.
-  - Metric is named `non_gc_pause_time_ratio` (observation-window non-STW pause ratio), never business throughput.
+  - Separate comparable series strictly by `(collector, gc_event_type)` (never mix G1 Mixed GC with Full GC).
+  - Metric name: `non_gc_pause_time_ratio` (observation-window non-STW pause ratio, never business throughput).
+  - Trend signal only: `SUSPECTED_SUSTAINED_GROWTH_REQUIRES_VERIFICATION`.
 - **Phase 3 — Flame Graphs**:
-  - v1 accepts only folded/collapsed stack text with explicit `event` (`cpu`, `wall`, `alloc`, `lock`) and `unit` metadata.
-  - Sample share is reported strictly under its declared `event`/`unit`—never assumed to equal CPU utilization.
-  - SVG/HTML parsing is deferred because `<title>` extraction alone does not guarantee lossless stack/self/inclusive reconstruction across profiler versions.
+  - v1 accepts only folded/collapsed stack text with explicit `event` (`cpu`, `wall`, `alloc`, `lock`) and `unit` metadata; SVG/HTML deferred.

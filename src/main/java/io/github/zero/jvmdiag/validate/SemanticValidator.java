@@ -1,0 +1,185 @@
+package io.github.zero.jvmdiag.validate;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.zero.jvmdiag.model.JstackReport;
+import io.github.zero.jvmdiag.model.JstackReport.ConfirmedFact;
+import io.github.zero.jvmdiag.model.JstackReport.EvidenceItem;
+import io.github.zero.jvmdiag.model.JstackReport.InputFileMeta;
+import io.github.zero.jvmdiag.model.JstackReport.LockContentionItem;
+import io.github.zero.jvmdiag.model.JstackReport.Refusal;
+import io.github.zero.jvmdiag.model.JstackReport.Signal;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Post-sort, post-redaction, post-pruning semantic validator enforcing DOT-001 and DOT-003:
+ * 1. Evidence reference closure (no dangling evidence_id; confirmed_facts must have >=1 evidence_id).
+ * 2. Evidence map key == item.evidence_id; valid source_file_id; 1 <= start <= end <= line_count.
+ * 3. Refusal and signal consistency:
+ *    - comparability.status == INCOMPARABLE => INCOMPARABLE_DUMPS refusal required & NO UNCHANGED_STACK_ACROSS_SAMPLES signal.
+ *    - budget_exceeded == true => BUDGET_EXCEEDED refusal required.
+ * 4. Final serialized UTF-8 byte size <= maxBytes (when maxBytes > 0).
+ */
+public final class SemanticValidator {
+
+    private final ObjectMapper mapper;
+
+    public SemanticValidator(ObjectMapper mapper) {
+        this.mapper = mapper;
+    }
+
+    public List<String> validate(JstackReport report, int maxBytes) {
+        List<String> errors = new ArrayList<>();
+        if (report == null) {
+            errors.add("report is null");
+            return errors;
+        }
+
+        Map<String, InputFileMeta> inputsById = new HashMap<>();
+        if (report.inputs() == null || report.inputs().isEmpty()) {
+            errors.add("inputs must contain at least one file");
+        } else {
+            for (InputFileMeta in : report.inputs()) {
+                if (inputsById.put(in.sourceFileId(), in) != null) {
+                    errors.add("duplicate source_file_id in inputs: " + in.sourceFileId());
+                }
+            }
+        }
+
+        Map<String, EvidenceItem> evMap = report.evidence() != null ? report.evidence() : Map.of();
+
+        // DOT-001: validate every evidence map entry
+        for (Map.Entry<String, EvidenceItem> entry : evMap.entrySet()) {
+            String key = entry.getKey();
+            EvidenceItem item = entry.getValue();
+            if (item == null) {
+                errors.add("evidence[" + key + "] is null");
+                continue;
+            }
+            if (!key.equals(item.evidenceId())) {
+                errors.add("evidence map key '" + key + "' does not match internal evidence_id '" + item.evidenceId() + "'");
+            }
+            InputFileMeta src = inputsById.get(item.sourceFileId());
+            if (src == null) {
+                errors.add("evidence[" + key + "] references unknown source_file_id '" + item.sourceFileId() + "'");
+            } else {
+                List<Integer> range = item.rawLineRange();
+                if (range == null || range.size() != 2 || range.get(0) == null || range.get(1) == null) {
+                    errors.add("evidence[" + key + "] has invalid raw_line_range");
+                } else {
+                    int start = range.get(0);
+                    int end = range.get(1);
+                    if (start < 1 || end < start || end > src.lineCount()) {
+                        errors.add("evidence[" + key + "] raw_line_range [" + start + ", " + end
+                                + "] out of bounds for " + src.sourceFileId() + " (line_count=" + src.lineCount() + ")");
+                    }
+                }
+            }
+        }
+
+        // DOT-001: validate evidence_ids closure across confirmed_facts, signals, refusals, lock_contention_top
+        if (report.confirmedFacts() != null) {
+            for (int i = 0; i < report.confirmedFacts().size(); i++) {
+                ConfirmedFact fact = report.confirmedFacts().get(i);
+                if (fact.evidenceIds() == null || fact.evidenceIds().isEmpty()) {
+                    errors.add("confirmed_facts[" + i + "] (" + fact.code() + ") has empty evidence_ids");
+                } else {
+                    checkEvidenceRefs("confirmed_facts[" + i + "]", fact.evidenceIds(), evMap, errors);
+                }
+            }
+        }
+
+        boolean hasUnchangedSignal = false;
+        if (report.signals() != null) {
+            for (int i = 0; i < report.signals().size(); i++) {
+                Signal sig = report.signals().get(i);
+                if ("UNCHANGED_STACK_ACROSS_SAMPLES".equals(sig.code())) {
+                    hasUnchangedSignal = true;
+                }
+                if (sig.evidenceIds() == null || sig.evidenceIds().isEmpty()) {
+                    errors.add("signals[" + i + "] (" + sig.code() + ") has empty evidence_ids");
+                } else {
+                    checkEvidenceRefs("signals[" + i + "]", sig.evidenceIds(), evMap, errors);
+                }
+            }
+        }
+
+        boolean hasIncomparableRefusal = false;
+        boolean hasBudgetRefusal = false;
+        if (report.refusals() != null) {
+            for (int i = 0; i < report.refusals().size(); i++) {
+                Refusal ref = report.refusals().get(i);
+                if ("INCOMPARABLE_DUMPS".equals(ref.code())) {
+                    hasIncomparableRefusal = true;
+                }
+                if ("BUDGET_EXCEEDED".equals(ref.code())) {
+                    hasBudgetRefusal = true;
+                }
+                // INPUT_LIMIT_EXCEEDED / BUDGET_EXCEEDED / INCOMPARABLE_DUMPS may have empty evidence_ids,
+                // but any present evidence_id MUST resolve in evMap.
+                if (ref.evidenceIds() != null && !ref.evidenceIds().isEmpty()) {
+                    checkEvidenceRefs("refusals[" + i + "]", ref.evidenceIds(), evMap, errors);
+                }
+            }
+        }
+
+        if (report.summary() != null && report.summary().lockContentionTop() != null) {
+            for (int i = 0; i < report.summary().lockContentionTop().size(); i++) {
+                LockContentionItem item = report.summary().lockContentionTop().get(i);
+                if (item.evidenceIds() == null || item.evidenceIds().isEmpty()) {
+                    errors.add("summary.lock_contention_top[" + i + "] has empty evidence_ids");
+                } else {
+                    checkEvidenceRefs("summary.lock_contention_top[" + i + "]", item.evidenceIds(), evMap, errors);
+                }
+            }
+        }
+
+        // DOT-003: refusal & signal consistency
+        if (report.comparability() != null && "INCOMPARABLE".equals(report.comparability().status())) {
+            if (!hasIncomparableRefusal) {
+                errors.add("comparability.status is INCOMPARABLE but refusals lacks INCOMPARABLE_DUMPS");
+            }
+            if (hasUnchangedSignal) {
+                errors.add("comparability.status is INCOMPARABLE; UNCHANGED_STACK_ACROSS_SAMPLES signal is forbidden");
+            }
+        }
+        if (hasIncomparableRefusal && hasUnchangedSignal) {
+            errors.add("contradictory report: INCOMPARABLE_DUMPS refusal and UNCHANGED_STACK_ACROSS_SAMPLES signal coexist");
+        }
+        if (report.budgetExceeded() && !hasBudgetRefusal) {
+            errors.add("budget_exceeded is true but refusals lacks BUDGET_EXCEEDED");
+        }
+
+        // DOT-003: UTF-8 byte budget check
+        if (maxBytes > 0) {
+            try {
+                byte[] utf8 = mapper.writeValueAsString(report).getBytes(StandardCharsets.UTF_8);
+                if (utf8.length > maxBytes) {
+                    errors.add("serialized UTF-8 size " + utf8.length + " exceeds max_bytes " + maxBytes);
+                }
+            } catch (JsonProcessingException e) {
+                errors.add("failed to serialize report: " + e.getMessage());
+            }
+        }
+
+        return errors;
+    }
+
+    private static void checkEvidenceRefs(
+            String location,
+            List<String> ids,
+            Map<String, EvidenceItem> evMap,
+            List<String> errors
+    ) {
+        for (String id : ids) {
+            if (id == null || !evMap.containsKey(id)) {
+                errors.add(location + " references missing evidence_id '" + id + "'");
+            }
+        }
+    }
+}

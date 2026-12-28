@@ -1,0 +1,284 @@
+package io.github.zero.jvmdiag.jstack;
+
+import io.github.zero.jvmdiag.model.ParsedDump;
+import io.github.zero.jvmdiag.model.ParsedDump.DeadlockSection;
+import io.github.zero.jvmdiag.model.ParsedDump.ParsedThread;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Streaming line-numbered parser for HotSpot JDK 17/21 platform-thread jstack -l dumps.
+ */
+public final class JstackParser {
+
+    public static final long DEFAULT_MAX_FILE_BYTES = 50L * 1024 * 1024; // 50 MiB
+    public static final int DEFAULT_MAX_LINES = 500_000;
+
+    private static final DateTimeFormatter TS_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final Pattern TIMESTAMP_LINE = Pattern.compile("^(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})$");
+    private static final Pattern THREAD_HEADER = Pattern.compile("^\"([^\"]+)\"\\s+(.*)$");
+    private static final Pattern TID_PATTERN = Pattern.compile("\\btid=(0x[0-9a-fA-F]+)\\b");
+    private static final Pattern NID_PATTERN = Pattern.compile("\\bnid=(0x[0-9a-fA-F]+|\\d+)\\b");
+    private static final Pattern STATE_PATTERN = Pattern.compile("^\\s+java\\.lang\\.Thread\\.State:\\s+([A-Z_]+)");
+    private static final Pattern STACK_FRAME = Pattern.compile("^\\s+at\\s+(.+)$");
+    private static final Pattern LOCKED = Pattern.compile("^\\s+-\\s+locked\\s+<(0x[0-9a-fA-F]+)>");
+    private static final Pattern WAITING_TO_LOCK = Pattern.compile("^\\s+-\\s+waiting to lock\\s+<(0x[0-9a-fA-F]+)>");
+    private static final Pattern PARKING_TO_WAIT = Pattern.compile("^\\s+-\\s+parking to wait for\\s+<(0x[0-9a-fA-F]+)>");
+    private static final Pattern DEADLOCK_THREAD_LINE = Pattern.compile("^\"([^\"]+)\":\\s*$");
+
+    public static class InputLimitExceededException extends IOException {
+        public InputLimitExceededException(String message) {
+            super(message);
+        }
+    }
+
+    public ParsedDump parse(Path path, String sourceFileId, long maxFileBytes, int maxLines) throws IOException {
+        long byteSize = Files.size(path);
+        if (byteSize > maxFileBytes) {
+            throw new InputLimitExceededException(
+                    "File " + sourceFileId + " size " + byteSize + " exceeds limit " + maxFileBytes + " bytes");
+        }
+        String sha256 = sha256Hex(path);
+
+        String dumpTimestampRaw = null;
+        LocalDateTime dumpTimestamp = null;
+        String jvmHeader = null;
+        List<ParsedThread> threads = new ArrayList<>();
+        List<DeadlockSection> deadlockSections = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
+
+        int lineNo = 0;
+        int threadIdx = 0;
+
+        // Active thread builder state
+        boolean inThread = false;
+        String curName = null;
+        String curTid = null;
+        String curNid = null;
+        String curState = null;
+        int curStartLine = 0;
+        int curEndLine = 0;
+        List<String> curRawLines = null;
+        List<String> curFrames = null;
+        List<String> curLocked = null;
+        List<String> curWaiting = null;
+        List<String> curParking = null;
+
+        // Active deadlock section state
+        boolean inDeadlock = false;
+        int dlStartLine = 0;
+        int dlEndLine = 0;
+        List<String> dlThreads = null;
+        List<String> dlLines = null;
+
+        try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                lineNo++;
+                if (lineNo > maxLines) {
+                    throw new InputLimitExceededException(
+                            "File " + sourceFileId + " line count exceeds limit " + maxLines);
+                }
+
+                // Header timestamp & JVM banner (near top of file)
+                if (dumpTimestampRaw == null && lineNo <= 5) {
+                    Matcher tsM = TIMESTAMP_LINE.matcher(line.trim());
+                    if (tsM.matches()) {
+                        dumpTimestampRaw = tsM.group(1);
+                        try {
+                            dumpTimestamp = LocalDateTime.parse(dumpTimestampRaw, TS_FORMAT);
+                        } catch (DateTimeParseException e) {
+                            warnings.add(sourceFileId + ": unparseable timestamp '" + dumpTimestampRaw + "'");
+                        }
+                        continue;
+                    }
+                }
+                if (jvmHeader == null && lineNo <= 10 && line.startsWith("Full thread dump ")) {
+                    jvmHeader = line.trim();
+                    continue;
+                }
+
+                // Deadlock section detection
+                if (line.startsWith("Found one Java-level deadlock:")
+                        || (line.startsWith("Found ") && line.contains("Java-level deadlock"))) {
+                    if (inThread) {
+                        threads.add(new ParsedThread(
+                                threadIdx++, curName, curTid, curNid, curState,
+                                curStartLine, curEndLine, curRawLines, curFrames, curLocked, curWaiting, curParking));
+                        inThread = false;
+                    }
+                    inDeadlock = true;
+                    dlStartLine = lineNo;
+                    dlEndLine = lineNo;
+                    dlThreads = new ArrayList<>();
+                    dlLines = new ArrayList<>();
+                    dlLines.add(line);
+                    continue;
+                }
+
+                if (inDeadlock) {
+                    dlLines.add(line);
+                    dlEndLine = lineNo;
+                    Matcher dtm = DEADLOCK_THREAD_LINE.matcher(line.trim());
+                    if (dtm.matches()) {
+                        String tName = dtm.group(1);
+                        if (!dlThreads.contains(tName)) {
+                            dlThreads.add(tName);
+                        }
+                    }
+                    if (line.matches("^Found \\d+ deadlocks?\\.$")) {
+                        deadlockSections.add(new DeadlockSection(dlStartLine, dlEndLine, dlThreads, dlLines));
+                        inDeadlock = false;
+                    }
+                    continue;
+                }
+
+                // Thread header
+                Matcher th = THREAD_HEADER.matcher(line);
+                if (th.matches() && (line.contains("tid=") || line.contains("nid=") || line.contains("prio="))) {
+                    if (inThread) {
+                        threads.add(new ParsedThread(
+                                threadIdx++, curName, curTid, curNid, curState,
+                                curStartLine, curEndLine, curRawLines, curFrames, curLocked, curWaiting, curParking));
+                    }
+                    inThread = true;
+                    curName = th.group(1);
+                    String rest = th.group(2);
+                    curTid = extractGroup1(TID_PATTERN, rest);
+                    curNid = extractGroup1(NID_PATTERN, rest);
+                    curState = inferInlineState(rest);
+                    curStartLine = lineNo;
+                    curEndLine = lineNo;
+                    curRawLines = new ArrayList<>();
+                    curRawLines.add(line);
+                    curFrames = new ArrayList<>();
+                    curLocked = new ArrayList<>();
+                    curWaiting = new ArrayList<>();
+                    curParking = new ArrayList<>();
+                    continue;
+                }
+
+                if (inThread) {
+                    if (line.isBlank()) {
+                        // A blank line after Locked ownable synchronizers or after a single-line VM thread ends the block
+                        if (curRawLines.size() == 1 || curRawLines.get(curRawLines.size() - 1).contains("Locked ownable synchronizers")
+                                || curRawLines.get(curRawLines.size() - 1).trim().startsWith("- None")) {
+                            threads.add(new ParsedThread(
+                                    threadIdx++, curName, curTid, curNid, curState,
+                                    curStartLine, curEndLine, curRawLines, curFrames, curLocked, curWaiting, curParking));
+                            inThread = false;
+                        }
+                        continue;
+                    }
+                    if (line.startsWith("JNI global refs:")) {
+                        threads.add(new ParsedThread(
+                                threadIdx++, curName, curTid, curNid, curState,
+                                curStartLine, curEndLine, curRawLines, curFrames, curLocked, curWaiting, curParking));
+                        inThread = false;
+                        continue;
+                    }
+
+                    curRawLines.add(line);
+                    curEndLine = lineNo;
+
+                    Matcher sm = STATE_PATTERN.matcher(line);
+                    if (sm.find()) {
+                        curState = sm.group(1);
+                        continue;
+                    }
+                    Matcher fm = STACK_FRAME.matcher(line);
+                    if (fm.find()) {
+                        curFrames.add(fm.group(1).trim());
+                        continue;
+                    }
+                    Matcher lm = LOCKED.matcher(line);
+                    if (lm.find()) {
+                        curLocked.add(lm.group(1));
+                        continue;
+                    }
+                    Matcher wm = WAITING_TO_LOCK.matcher(line);
+                    if (wm.find()) {
+                        curWaiting.add(wm.group(1));
+                        continue;
+                    }
+                    Matcher pm = PARKING_TO_WAIT.matcher(line);
+                    if (pm.find()) {
+                        curParking.add(pm.group(1));
+                    }
+                }
+            }
+        }
+
+        if (inThread) {
+            threads.add(new ParsedThread(
+                    threadIdx, curName, curTid, curNid, curState,
+                    curStartLine, curEndLine, curRawLines, curFrames, curLocked, curWaiting, curParking));
+        }
+        if (inDeadlock) {
+            deadlockSections.add(new DeadlockSection(dlStartLine, dlEndLine, dlThreads, dlLines));
+        }
+
+        if (dumpTimestamp == null) {
+            warnings.add(sourceFileId + ": missing dump timestamp header");
+        }
+        if (jvmHeader == null) {
+            warnings.add(sourceFileId + ": missing Full thread dump JVM header");
+        }
+
+        return new ParsedDump(
+                sourceFileId,
+                sha256,
+                dumpTimestampRaw,
+                dumpTimestamp,
+                jvmHeader,
+                lineNo,
+                byteSize,
+                threads,
+                deadlockSections,
+                warnings
+        );
+    }
+
+    private static String extractGroup1(Pattern p, String text) {
+        Matcher m = p.matcher(text);
+        return m.find() ? m.group(1) : null;
+    }
+
+    private static String inferInlineState(String rest) {
+        if (rest.contains("runnable")) {
+            return "RUNNABLE";
+        }
+        return "UNKNOWN";
+    }
+
+    private static String sha256Hex(Path path) throws IOException {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[8192];
+            try (InputStream is = Files.newInputStream(path)) {
+                int read;
+                while ((read = is.read(buf)) != -1) {
+                    md.update(buf, 0, read);
+                }
+            }
+            return HexFormat.of().formatHex(md.digest());
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+}

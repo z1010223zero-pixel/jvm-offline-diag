@@ -1,0 +1,267 @@
+package io.github.zero.jvmdiag.jstack;
+
+import io.github.zero.jvmdiag.model.JstackReport.EvidenceItem;
+import io.github.zero.jvmdiag.model.JstackReport.Refusal;
+import io.github.zero.jvmdiag.model.JstackReport.Signal;
+import io.github.zero.jvmdiag.model.JstackReport.ThreadPoolSummary;
+import io.github.zero.jvmdiag.model.ParsedDump;
+import io.github.zero.jvmdiag.model.ParsedDump.ParsedThread;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * Thread pool grouping, idle-worker classification, and cross-dump unchanged-stack detection.
+ * Enforces DOT-002: never emits cross-dump signals when comparability is not COMPARABLE,
+ * classifies known idle worker patterns, and emits INSUFFICIENT_EVIDENCE when identical non-idle
+ * stacks lack corroborating lock-chain or progress evidence.
+ */
+public final class ThreadPoolAnalyzer {
+
+    private static final Pattern TRAILING_DIGITS = Pattern.compile("(?<=[-_#])\\d+$");
+    private static final Pattern POOL_NUM = Pattern.compile("pool-\\d+-thread-\\d+");
+
+    private static final List<String> IDLE_FRAME_MARKERS = List.of(
+            "java.util.concurrent.ThreadPoolExecutor.getTask",
+            "java.util.concurrent.LinkedBlockingQueue.take",
+            "java.util.concurrent.LinkedBlockingQueue.poll",
+            "java.util.concurrent.ArrayBlockingQueue.take",
+            "java.util.concurrent.SynchronousQueue.transfer",
+            "java.util.concurrent.ScheduledThreadPoolExecutor$DelayedWorkQueue.take",
+            "java.util.concurrent.ForkJoinPool.awaitWork",
+            "java.util.concurrent.ForkJoinPool.scan",
+            "sun.nio.ch.EPoll.wait",
+            "sun.nio.ch.KQueue.poll"
+    );
+
+    private static final Set<String> JVM_INTERNAL_EXACT = Set.of(
+            "Reference Handler",
+            "Finalizer",
+            "Signal Dispatcher",
+            "Notification Thread",
+            "Common-Cleaner",
+            "Service Thread",
+            "Monitor Deflation Thread",
+            "Attach Listener",
+            "Sweeper thread",
+            "VM Thread",
+            "VM Periodic Task Thread",
+            "DestroyJavaVM"
+    );
+
+    public record PoolAnalysisResult(
+            Map<String, Integer> totalThreadsPerDump,
+            Map<String, Integer> threadStatesLatest,
+            List<ThreadPoolSummary> threadPools,
+            List<Signal> signals,
+            List<Refusal> refusals
+    ) {}
+
+    public PoolAnalysisResult analyze(
+            List<ParsedDump> dumps,
+            String comparabilityStatus,
+            boolean hasConfirmedDeadlock,
+            boolean hasLockContention,
+            boolean redact,
+            Map<String, EvidenceItem> evidenceRegistry
+    ) {
+        Map<String, Integer> totalPerDump = new LinkedHashMap<>();
+        for (ParsedDump d : dumps) {
+            totalPerDump.put(d.sourceFileId(), d.threads().size());
+        }
+
+        Map<String, Integer> statesLatest = new LinkedHashMap<>();
+        List<ThreadPoolSummary> poolSummaries = new ArrayList<>();
+
+        if (!dumps.isEmpty()) {
+            ParsedDump latest = dumps.get(dumps.size() - 1);
+            Map<String, int[]> poolCounts = new LinkedHashMap<>();
+            for (ParsedThread t : latest.threads()) {
+                String st = t.state() != null ? t.state() : "UNKNOWN";
+                statesLatest.merge(st, 1, Integer::sum);
+
+                if (isJvmInternalThread(t.name())) {
+                    continue;
+                }
+                String pattern = normalizePoolName(t.name());
+                int[] c = poolCounts.computeIfAbsent(pattern, k -> new int[6]);
+                c[0]++; // total
+                switch (st) {
+                    case "RUNNABLE" -> c[1]++;
+                    case "BLOCKED" -> c[2]++;
+                    case "WAITING" -> c[3]++;
+                    case "TIMED_WAITING" -> c[4]++;
+                    default -> {}
+                }
+                if (isLikelyIdleWorker(t)) {
+                    c[5]++;
+                }
+            }
+
+            List<Map.Entry<String, int[]>> sortedPools = new ArrayList<>(poolCounts.entrySet());
+            sortedPools.sort(Comparator.comparingInt((Map.Entry<String, int[]> e) -> e.getValue()[0]).reversed());
+            for (Map.Entry<String, int[]> e : sortedPools) {
+                int[] c = e.getValue();
+                poolSummaries.add(new ThreadPoolSummary(
+                        e.getKey(), c[0], c[1], c[2], c[3], c[4], c[5]
+                ));
+            }
+        }
+
+        List<Signal> signals = new ArrayList<>();
+        List<Refusal> refusals = new ArrayList<>();
+
+        // Cross-dump unchanged-stack analysis ONLY when COMPARABLE and >= 2 dumps
+        if ("COMPARABLE".equals(comparabilityStatus) && dumps.size() >= 2) {
+            // Group matching threads across ALL dumps by (name + nid + top-5 stack signature)
+            ParsedDump first = dumps.get(0);
+            Map<String, List<ParsedThread>> unchangedBySignature = new LinkedHashMap<>();
+            Map<String, List<String>> evidenceIdsBySignature = new LinkedHashMap<>();
+            Map<String, Boolean> idleBySignature = new LinkedHashMap<>();
+
+            for (ParsedThread t0 : first.threads()) {
+                if (isJvmInternalThread(t0.name()) || t0.stackFrames().isEmpty() || "main".equals(t0.name())) {
+                    continue;
+                }
+                String topSig0 = topFramesSignature(t0.stackFrames(), 5);
+                List<ParsedThread> matchedAcrossDumps = new ArrayList<>();
+                matchedAcrossDumps.add(t0);
+                boolean allMatch = true;
+
+                for (int d = 1; d < dumps.size(); d++) {
+                    ParsedThread found = findSameThread(dumps.get(d), t0.name(), t0.nid());
+                    if (found == null || !topSig0.equals(topFramesSignature(found.stackFrames(), 5))) {
+                        allMatch = false;
+                        break;
+                    }
+                    matchedAcrossDumps.add(found);
+                }
+
+                if (allMatch) {
+                    boolean idle = isLikelyIdleWorker(t0);
+                    String groupKey = (idle ? "IDLE|" : "NON_IDLE|") + normalizePoolName(t0.name()) + "|" + topSig0;
+                    unchangedBySignature.computeIfAbsent(groupKey, k -> new ArrayList<>()).add(t0);
+                    idleBySignature.put(groupKey, idle);
+
+                    List<String> evs = evidenceIdsBySignature.computeIfAbsent(groupKey, k -> new ArrayList<>());
+                    // Register first and last dump evidence for the representative thread (keep bounded)
+                    if (evs.size() < 4) {
+                        evs.add(LockAnalyzer.registerThreadEvidence(first, matchedAcrossDumps.get(0), redact, evidenceRegistry));
+                        ParsedDump last = dumps.get(dumps.size() - 1);
+                        evs.add(LockAnalyzer.registerThreadEvidence(last, matchedAcrossDumps.get(matchedAcrossDumps.size() - 1), redact, evidenceRegistry));
+                    }
+                }
+            }
+
+            List<String> nonIdleEvidenceIds = new ArrayList<>();
+            int nonIdleGroupCount = 0;
+
+            for (Map.Entry<String, List<ParsedThread>> entry : unchangedBySignature.entrySet()) {
+                String groupKey = entry.getKey();
+                List<ParsedThread> groupThreads = entry.getValue();
+                boolean idle = idleBySignature.get(groupKey);
+                List<String> evIds = evidenceIdsBySignature.get(groupKey);
+
+                ParsedThread sample = groupThreads.get(0);
+                Map<String, Object> details = new LinkedHashMap<>();
+                details.put("pool_pattern", normalizePoolName(sample.name()));
+                details.put("thread_count", groupThreads.size());
+                details.put("sample_count", dumps.size());
+                details.put("thread_state", sample.state());
+                details.put("top_frames", sample.stackFrames().subList(0, Math.min(5, sample.stackFrames().size())));
+
+                String summaryText = idle
+                        ? "Observed " + groupThreads.size() + " likely idle pool worker(s) ("
+                        + normalizePoolName(sample.name()) + ") at normal queue-wait frames across "
+                        + dumps.size() + " samples; not a hang."
+                        : "Observed " + groupThreads.size() + " non-idle thread(s) ("
+                        + normalizePoolName(sample.name()) + ") with unchanged top stack frames across "
+                        + dumps.size() + " samples; stack equality alone does not prove a hang.";
+
+                signals.add(new Signal(
+                        "UNCHANGED_STACK_ACROSS_SAMPLES",
+                        summaryText,
+                        idle,
+                        details,
+                        evIds
+                ));
+
+                if (!idle) {
+                    nonIdleGroupCount++;
+                    nonIdleEvidenceIds.addAll(evIds);
+                }
+            }
+
+            // DOT-002 / BT-03: non-idle unchanged stacks without deadlock or lock contention -> INSUFFICIENT_EVIDENCE
+            if (nonIdleGroupCount > 0 && !hasConfirmedDeadlock && !hasLockContention) {
+                refusals.add(new Refusal(
+                        "INSUFFICIENT_EVIDENCE",
+                        "Non-idle threads showed unchanged stacks across " + dumps.size()
+                                + " samples, but no verified deadlock, lock contention chain, queue depth, or task-progress telemetry is present to confirm a hang.",
+                        List.of("task_progress_counter_or_logs", "thread_pool_queue_depth", "external_io_timeout_or_lock_chain"),
+                        nonIdleEvidenceIds
+                ));
+            }
+        }
+
+        return new PoolAnalysisResult(totalPerDump, statesLatest, poolSummaries, signals, refusals);
+    }
+
+    public static boolean isLikelyIdleWorker(ParsedThread thread) {
+        if (thread.stackFrames().isEmpty()) {
+            return false;
+        }
+        int checkDepth = Math.min(8, thread.stackFrames().size());
+        for (int i = 0; i < checkDepth; i++) {
+            String frame = thread.stackFrames().get(i);
+            for (String marker : IDLE_FRAME_MARKERS) {
+                if (frame.contains(marker)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public static String normalizePoolName(String threadName) {
+        if (POOL_NUM.matcher(threadName).find()) {
+            return POOL_NUM.matcher(threadName).replaceAll("pool-*-thread-*");
+        }
+        return TRAILING_DIGITS.matcher(threadName).replaceAll("*");
+    }
+
+    public static boolean isJvmInternalThread(String name) {
+        if (JVM_INTERNAL_EXACT.contains(name)) {
+            return true;
+        }
+        return name.startsWith("GC Thread#")
+                || name.startsWith("G1 ")
+                || name.startsWith("C1 CompilerThread")
+                || name.startsWith("C2 CompilerThread")
+                || name.startsWith("JFR ");
+    }
+
+    private static ParsedThread findSameThread(ParsedDump dump, String name, String nid) {
+        for (ParsedThread t : dump.threads()) {
+            if (t.name().equals(name) && (nid == null || nid.equals(t.nid()))) {
+                return t;
+            }
+        }
+        return null;
+    }
+
+    private static String topFramesSignature(List<String> frames, int depth) {
+        int limit = Math.min(depth, frames.size());
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < limit; i++) {
+            if (i > 0) sb.append(" | ");
+            sb.append(frames.get(i));
+        }
+        return sb.toString();
+    }
+}

@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      - name: Run Java 17 Maven tests
+        run: mvn -B test
+
+      - name: Set up Python for Draft 2020-12 Schema validation
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install jsonschema
+        run: pip install jsonschema
+
+      - name: Run CLI on BT-01..BT-04 fixtures and validate against JSON Schema
+        run: |
+          CP="target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)"
+          mkdir -p /tmp/diag-out
+          java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt01_deadlock/dump1.txt > /tmp/diag-out/bt01.json
+          java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt02_idle_pool/dump1.txt fixtures/jstack/bt02_idle_pool/dump2.txt fixtures/jstack/bt02_idle_pool/dump3.txt > /tmp/diag-out/bt02.json
+          java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt03_unchanged_no_progress/dump1.txt fixtures/jstack/bt03_unchanged_no_progress/dump2.txt fixtures/jstack/bt03_unchanged_no_progress/dump3.txt > /tmp/diag-out/bt03.json
+          java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt04_incomparable/jvm_a_dump1.txt fixtures/jstack/bt04_incomparable/jvm_b_dump1.txt > /tmp/diag-out/bt04.json
+          java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt01_deadlock/dump1.txt --max-bytes 1200 > /tmp/diag-out/bt01_budget.json
+          python3 scripts/validate_schema.py schemas/jstack-report-v1.json /tmp/diag-out/*.json
