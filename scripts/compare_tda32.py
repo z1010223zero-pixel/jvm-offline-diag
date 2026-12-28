@@ -221,9 +221,9 @@ def main() -> int:
                 "inputs": files,
                 "jvm_offline_diag": {
                     "comparability_status": ours["comparability"]["status"],
-                    "confirmed_facts": [f["type"] for f in ours["confirmed_facts"]],
+                    "confirmed_facts": [f["code"] for f in ours["confirmed_facts"]],
                     "signals": [
-                        {"type": s["type"], "likely_idle_worker": s.get("likely_idle_worker")}
+                        {"code": s["code"], "likely_idle_worker": s.get("likely_idle_worker")}
                         for s in ours["signals"]
                     ],
                     "refusals": [r["code"] for r in ours["refusals"]],
@@ -234,7 +234,7 @@ def main() -> int:
             print(f"\n=== {case_id} ===")
             print("jvm-offline-diag:", json.dumps(entry["jvm_offline_diag"], ensure_ascii=False))
             for k, v in tda_outputs.items():
-                snippet = v if len(v) <= 500 else v[:500] + "... [truncated]"
+                snippet = v if len(v) <= 600 else v[:600] + "... [truncated]"
                 print(f"TDA 3.2 [{k}]: {snippet}")
 
         report = {
