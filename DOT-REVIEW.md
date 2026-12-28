@@ -113,3 +113,13 @@
 - **DOT-008 · P2 · OPEN（契约兼容性）**：`schemas/jstack-report-v1.json` 的 comparability 新增 required 字段 identity_provenance，前后均禁止 additionalProperties，schema $id 与 schema_version 1.0.0 未变。独立对前后固定 schema 的 required/允许字段结构交叉校验：旧对象→旧、新→新均通过；旧→新缺字段，新→旧多字段，双向不兼容。未运行实际旧版消费者。建议明确版本升级或兼容/迁移策略，以新旧 fixture 交叉验证，不无声改变同版契约。
 
 本轮仅更新独立审计与既有 #1/#5，#1–4 均 closed、#5 open。诊断契约仍待身份语义及版本兼容验收。
+
+## 审核记录 007 · 2026-12-28 20:11（UTC+8）
+
+审核对象：[main@fdc08d4](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/fdc08d4633d48f7e8756e273ef8aafce82a460a1)，完整 SHA `fdc08d4633d48f7e8756e273ef8aafce82a460a1`；独立模型 GPT-6.2 Astra Ultra。向前 1、落后 0，15 文件；基础保护与审计链核实。[精确 CI 52288215042/job 161704942973](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52288215042/job/161704942973) 原始日志 Temurin17.0.21+2，44/44、零跳过（15 身份测试），10 份 CLI JSON：BT01 5088、紧预算 1182/1200B、BT05 5813、BT06 8939、输入限制 754B；固定 TDA 3.2 哈希验证通过。输入均 HotSpot17，JDK21 运行/输入、真实 Coding Agent 未验，非本地重跑。
+
+- **DOT-001/003/004/005/006/007 · VERIFIED（原范围）**，#1–4 保持关闭，无新增具体回归证据。
+- **DOT-002 · P1 · REOPENED（窄残项）**，[#5](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/5)：JstackParser:145–156 区分 session 和 instance；ComparabilityChecker:143–177,222–270 多源冲突/缺失保守处理，ComparabilityAndDedupTest:384–529 的反向顺序、同批次不同实例、同文件矛盾和 session-only 通过。但 parser:146 另有首线程前的行数截止，ARCHITECTURE:70 承诺收齐首线程前所有声明。超界矛盾可被静默忽略并仍判 EXPLICIT；源码推演，未实际复现。读至首线程或超界明确拒判/不升格，补截止边界两侧、同值/冲突值回归。#5 已补新证据仍 OPEN，不否定已过分支。
+- **DOT-008 · P2 · PARTIAL（原 wire-version 分离已验）**：现明确 1.1.0 与独立 schema $id；对比 4406541 的 frozen 1.0 除标题外结构一致。CI 四向矩阵通过，旧输入是手写 SINGLE_DUMP 而非历史 CLI 文件；三轮 CI artifact 数均 0。过渡 9fd7e91 的输出实际声明 1.0.0 却含新字段，此类历史输出按新旧 schema 均不合法；无需为未发布快照承诺双版本常态支持，但应明确拒绝/从原 dump 重新生成或提供有意迁移。Skill 尚无版本检查/归档来源缺失处理，示例检查名也需与 CLI 对齐。建议配套 CLI/Skill/报告版本、固定历史产物或原固定 schema 消费者，明确跨版不支持结果，绝不凭空补 provenance。跨版拒绝本身不视为回归。实际旧消费者未运行。
+
+当前 #1–4 closed、#5 open。诊断契约剩余身份边界及配套消费/迁移验证，未宣称真实 JDK21 与 Agent 通过。
