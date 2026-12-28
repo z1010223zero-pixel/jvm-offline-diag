@@ -123,3 +123,13 @@
 - **DOT-008 · P2 · PARTIAL（原 wire-version 分离已验）**：现明确 1.1.0 与独立 schema $id；对比 4406541 的 frozen 1.0 除标题外结构一致。CI 四向矩阵通过，旧输入是手写 SINGLE_DUMP 而非历史 CLI 文件；三轮 CI artifact 数均 0。过渡 9fd7e91 的输出实际声明 1.0.0 却含新字段，此类历史输出按新旧 schema 均不合法；无需为未发布快照承诺双版本常态支持，但应明确拒绝/从原 dump 重新生成或提供有意迁移。Skill 尚无版本检查/归档来源缺失处理，示例检查名也需与 CLI 对齐。建议配套 CLI/Skill/报告版本、固定历史产物或原固定 schema 消费者，明确跨版不支持结果，绝不凭空补 provenance。跨版拒绝本身不视为回归。实际旧消费者未运行。
 
 当前 #1–4 closed、#5 open。诊断契约剩余身份边界及配套消费/迁移验证，未宣称真实 JDK21 与 Agent 通过。
+
+## 审核记录 008 · 2026-12-28 21:10（UTC+8）
+
+审核对象：[main@ff6f620](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/ff6f620fe0a27801a9cee21f5a34f142fdbffc07)，完整 SHA `ff6f620fe0a27801a9cee21f5a34f142fdbffc07`；独立模型 GPT-6.2 Astra Ultra。向前 1、落后 0，6 文件；基础保护与独立审计链核实。[精确 CI 52298929758/job 161740637503](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52298929758/job/161740637503) 原始日志：Temurin 17.0.21+2、45/45、零跳过（16 身份与样本测试），10 份实际 CLI JSON；紧预算 1182/1200B、拒判 754B，固定 TDA 3.2 哈希校验通过。未本地重跑。
+
+- **DOT-001/003/004/005/006/007 · VERIFIED（原范围）**，#1–4 保持关闭，本次六文件差异未发现新增具体 P1/P2 回归。
+- **DOT-002 · VERIFIED（声明契约及跨样本状态范围）**，[#5](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/5)：JstackParser:146–172,178,252–254 不再有首部任意行数截止，仍遵守文件资源约束。ComparabilityChecker:229–269 对相同声明去重，对不同值、缺失或跨样本冲突保守处理。ComparabilityAndDedupTest:533–608 覆盖旧界限外重复同值实例声明（COMPARABLE/EXPLICIT、一个合法信号），实例冲突及批次冲突（INCOMPARABLE/UNVERIFIED）。此前 BT02 每 worker 真值及状态/idle 范围维持通过。已补验证评论并关闭 #5。显式声明是输入契约，非独立物理 JVM 身份证明。
+- **DOT-008 · VERIFIED（冻结 schema、版本拒绝及配套 Skill 约定范围）**：ARCHITECTURE:104–107 与 SKILL:31–39 明确旧版/过渡报告不兼容，须从原 dump 重新生成、不补造 provenance；核对 CLI 检查名一致。verify_schema_compat.py:101–110,128–175 执行旧/新双向矩阵及过渡版本双拒绝，原始 CI 逐项确认。旧 multi-dump 夹具为人工构造，新版为真实 BT01 CLI；消费者为 Python 模拟，非历史旧 CLI 文件或真实第三方消费者，未宣称该范围兼容或实际 Coding Agent 已通过。
+
+当前 #1–5 均 closed，DOT-001–008 在上述限定范围内已验证。Phase 1 仍需单列真实 JDK21 运行/输入、实际 Coding Agent 端到端验收；不将源码/CI 合格直接等同发布就绪。未改开发分支。
