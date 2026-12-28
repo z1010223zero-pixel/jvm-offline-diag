@@ -164,3 +164,13 @@ JDK21 冒烟门槛实质推进；全量真值和 live Skill 未通过，Phase 2/
 - **真实 Coding Agent · PENDING**：AGENT_E2E_PROTOCOL 执行表待实际加载、调用、盲测及证据核验。Phase 2 尚不能自动放行。
 
 本轮仅维护独立审计文档，未改开发分支或 Issue。
+
+## 审核记录 012 · 2026-12-29 01:10（UTC+8）
+
+审核对象：[main@8e7a29b](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/8e7a29b9d84587ff85f6fc9751c5665fc28e03e3)，完整 SHA `8e7a29b9d84587ff85f6fc9751c5665fc28e03e3`；独立模型 GPT-6.2 Astra Ultra。向前 1、落后 0，3 文件（夹具、verifier、tracker），生产代码未变。基础保护与独立审计链核实。[精确 CI 52338599394/JDK17 job161875748497](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52338599394/job/161875748497) 与 [JDK21 job161875748035](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52338599394/job/161875748035) 各45/45、零失败/跳过。JDK17 10 CLI、9 输入及 12/12 变异负例、固定 TDA3.2 哈希核验通过；JDK21 11 次实际采集加 1 个派生输入，7 CLI（5483/8802/8301/2465/6202/4170/11338B）、v1.1 schema 与 18/18 变异负例全过。未本地重跑，artifact=0。
+
+- **DOT-010 · VERIFIED（原独立环/证据验收门槛）**：FixtureGenerator:72–87,112–148,151–197 以真实 ThreadInfo thread ID/lockOwnerId 形成运行时边及环；verify_jdk21_live.py:68–97,176–200 独立重建并对照预期、夹具环声明及报告 :531–545；:548–582 逐事实验证精确成员线程证据与唯一 footer 的 raw 区间，该环全成员、无他环成员、两个区间不重叠。M17 保持相同总人数的错误分组及 M18 交换 footer 归属均被拒。BT05 含/去 footer 维持通过。:58–65,141–171 对展示的非空前缀逐行核验（明文精确，脱敏值以非空通配匹配，合法截断容许）；并非未展示全文、脱敏策略或截断行计数的独立全覆盖证明。当前未见原门槛残留或具体新产品回归，不再扩大为另一个 P2。
+- DOT-001–010 维持已限定范围 VERIFIED，#1–5 均 closed。JDK17 CI 基础 verifier 与 JDK21 扩展 verifier 区分，不将作者自报的本地扩展成绩当 CI 证据。
+- **真实 Coding Agent · PENDING**：真实 provider 项目级 Skill 发现、实际 CLI 调用、独立盲测及证据引用仍待授权验收；不能据以自动进入 Phase2 或发布。
+
+本轮仅更新独立审计文档，未改开发分支和 Issue。
