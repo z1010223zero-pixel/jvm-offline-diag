@@ -1,0 +1,23 @@
+# Build outputs
+target/
+build/
+.gradle/
+out/
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDE & OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Raw / unredacted diagnostic files (never commit production dumps)
+*.hprof
+*.raw.log
+*.raw.txt
+raw-dumps/
+.env
+.env.*

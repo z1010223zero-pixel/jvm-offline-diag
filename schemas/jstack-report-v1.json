@@ -1,0 +1,267 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/z1010223zero-pixel/jvm-offline-diag/schemas/jstack-report-v1.json",
+  "title": "JVM Offline Diag - jstack Report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tool_version",
+    "source_type",
+    "redacted",
+    "budget_exceeded",
+    "inputs",
+    "comparability",
+    "confirmed_facts",
+    "signals",
+    "refusals",
+    "summary",
+    "evidence",
+    "parse_warnings"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "tool_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_type": {
+      "const": "jstack"
+    },
+    "redacted": {
+      "type": "boolean"
+    },
+    "budget_exceeded": {
+      "type": "boolean"
+    },
+    "truncation_summary": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["max_bytes", "actual_bytes", "pruned_sections"],
+      "properties": {
+        "max_bytes": { "type": "integer", "minimum": 1 },
+        "actual_bytes": { "type": "integer", "minimum": 0 },
+        "pruned_sections": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "inputs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_file_id",
+          "file_hash_sha256",
+          "dump_timestamp",
+          "jvm_header",
+          "line_count",
+          "byte_size"
+        ],
+        "properties": {
+          "source_file_id": { "type": "string", "pattern": "^d[0-9]+$" },
+          "file_hash_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "dump_timestamp": { "type": ["string", "null"] },
+          "jvm_header": { "type": ["string", "null"] },
+          "line_count": { "type": "integer", "minimum": 0 },
+          "byte_size": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "comparability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "checks", "reason"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["SINGLE_DUMP", "COMPARABLE", "INCOMPARABLE"]
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["check", "passed", "detail"],
+            "properties": {
+              "check": {
+                "type": "string",
+                "enum": [
+                  "JVM_HEADER_MATCH",
+                  "TIMESTAMP_MONOTONIC",
+                  "TIME_WINDOW_WITHIN_LIMIT",
+                  "RESIDENT_THREAD_CONTINUITY"
+                ]
+              },
+              "passed": { "type": "boolean" },
+              "detail": { "type": "string" }
+            }
+          }
+        },
+        "reason": { "type": ["string", "null"] }
+      }
+    },
+    "confirmed_facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "summary", "details", "evidence_ids"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": ["JVM_REPORTED_DEADLOCK", "VERIFIED_LOCK_CYCLE"]
+          },
+          "summary": { "type": "string" },
+          "details": { "type": "object" },
+          "evidence_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "pattern": "^ev-[a-z0-9-]+$" }
+          }
+        }
+      }
+    },
+    "signals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "summary", "likely_idle_worker", "details", "evidence_ids"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "UNCHANGED_STACK_ACROSS_SAMPLES",
+              "LOCK_CONTENTION_HOTSPOT",
+              "THREAD_POOL_HIGH_WAITING_RATIO"
+            ]
+          },
+          "summary": { "type": "string" },
+          "likely_idle_worker": { "type": "boolean" },
+          "details": { "type": "object" },
+          "evidence_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "pattern": "^ev-[a-z0-9-]+$" }
+          }
+        }
+      }
+    },
+    "refusals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "reason", "missing_evidence", "evidence_ids"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "INCOMPARABLE_DUMPS",
+              "INSUFFICIENT_EVIDENCE",
+              "INPUT_LIMIT_EXCEEDED",
+              "BUDGET_EXCEEDED"
+            ]
+          },
+          "reason": { "type": "string" },
+          "missing_evidence": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^ev-[a-z0-9-]+$" }
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["total_threads_per_dump", "thread_states_latest", "thread_pools", "lock_contention_top"],
+      "properties": {
+        "total_threads_per_dump": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "thread_states_latest": {
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "thread_pools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["pool_pattern", "total", "runnable", "blocked", "waiting", "timed_waiting", "idle_workers"],
+            "properties": {
+              "pool_pattern": { "type": "string" },
+              "total": { "type": "integer", "minimum": 0 },
+              "runnable": { "type": "integer", "minimum": 0 },
+              "blocked": { "type": "integer", "minimum": 0 },
+              "waiting": { "type": "integer", "minimum": 0 },
+              "timed_waiting": { "type": "integer", "minimum": 0 },
+              "idle_workers": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "lock_contention_top": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["lock_id", "holder_thread", "waiter_count", "evidence_ids"],
+            "properties": {
+              "lock_id": { "type": "string" },
+              "holder_thread": { "type": ["string", "null"] },
+              "waiter_count": { "type": "integer", "minimum": 1 },
+              "evidence_ids": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "pattern": "^ev-[a-z0-9-]+$" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "evidence_id",
+          "source_file_id",
+          "dump_timestamp",
+          "raw_line_range",
+          "excerpt"
+        ],
+        "properties": {
+          "evidence_id": { "type": "string", "pattern": "^ev-[a-z0-9-]+$" },
+          "source_file_id": { "type": "string", "pattern": "^d[0-9]+$" },
+          "dump_timestamp": { "type": ["string", "null"] },
+          "raw_line_range": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": { "type": "integer", "minimum": 1 }
+          },
+          "thread_name": { "type": ["string", "null"] },
+          "nid": { "type": ["string", "null"] },
+          "excerpt": { "type": "string" }
+        }
+      }
+    },
+    "parse_warnings": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}
