@@ -153,3 +153,14 @@ JDK21 冒烟门槛实质推进；全量真值和 live Skill 未通过，Phase 2/
 - DOT-001–008 维持原限定范围 VERIFIED，#1–5 closed。实际 JDK21 BT05/06、2+3 双环独立 MXBean 真值仍不在本轮覆盖；真实 Coding Agent 的项目级加载/实际调用、盲测决策和证据引用未执行。
 
 原 P2 验收精度闭合，真实 Agent 与上述额外真实输入边界另列，不自动宣称 Phase 2/发布就绪。本轮仅更新独立审计文档。
+
+## 审核记录 011 · 2026-12-29 00:10（UTC+8）
+
+审核对象：[main@98f5d0c](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/98f5d0ca4b33b43bc72d88b5341d293a5ee2e014)，完整 SHA `98f5d0ca4b33b43bc72d88b5341d293a5ee2e014`；独立模型 GPT-6.2 Astra Ultra。向前 1、落后 0，5 文件（CI、夹具、verifier、文档），生产代码未变。两分支基础保护及独立审计链核实。[精确 CI 52326364203/JDK17 job161833837566](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52326364203/job/161833837566) 与 [JDK21 job161833837127](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52326364203/job/161833837127) 各45/45、零失败/跳过。JDK17 10 CLI、固定 TDA 对照及 11/11 变异负例保持；JDK21 实际 11 次采集加 1 份移除 footer 的派生输入，7 份 CLI 报告（5483/8802/8301/2465/6201/4169/11338B）与 v1.1 schema 验证及 15/15 变异负例全部通过。未本地重跑；本 run artifacts=0。
+
+- **JDK21 BT05/BT06 实时采集及诊断 · VERIFIED（本组实际夹具范围）**：FixtureGenerator:318–375,379–461 实际形成 JUC 双线程死锁以及 2+3 monitor 双环；BT05 原始 footer 确证与去 footer 后 VERIFIED_LOCK_CYCLE/ownable_synchronizer 均过；MXBean 独立确认 BT05 两线程且 monitor 死锁集合为空，BT06 五线程总集合，报告按固定预期分成两个环。
+- **DOT-010 · P2 · OPEN（独立真值至证据归属的验收精度，非实测产品误诊）**：FixtureGenerator:67–109,456–461 仅记录运行时死锁线程名集合，未保留 owner-ID 边以独立拆分 2+3 环；verify_jdk21_live.py:438–468 比较固定期望分组和总体非重叠区间，尚未逐事实核实独立环归属。建议由 MXBean thread ID/lockOwnerId 独立重建环及成员、逐事实核对对应原始 footer 区间和成员；加入总成员保持不变但分组/证据归属不符的受控负例。现有 :96–104 首行比较提升证据完整性，仍非所有引用全文逐行验证；对多行及脱敏片段使用适配的保真判据和回归。无实际误诊或泄露证据。
+- DOT-001–009 原限定范围 VERIFIED，#1–5 保持 closed；尤其原 #3 同名归属门槛已过，本项是新增独立验收强度，不重开旧问题。
+- **真实 Coding Agent · PENDING**：AGENT_E2E_PROTOCOL 执行表待实际加载、调用、盲测及证据核验。Phase 2 尚不能自动放行。
+
+本轮仅维护独立审计文档，未改开发分支或 Issue。
