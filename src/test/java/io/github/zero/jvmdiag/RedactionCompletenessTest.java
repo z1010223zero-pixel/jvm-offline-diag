@@ -671,4 +671,231 @@ class RedactionCompletenessTest {
         assertTrue(redactedCompact.contains("Digest calculation failed"), "Normal prose must survive in compact output");
         assertTrue(redactedCompact.contains("OAuth flow started"), "Normal prose must survive in compact output");
     }
+
+    @Test
+    void compositeAuthBoundedCrossProductAndBoundaryControl(@TempDir Path tmp) throws Exception {
+        // Part A: Explicit bounded finite cross-product matrix covering:
+        //   (Cookie, Set-Cookie, Digest, OAuth, AWS4-HMAC-SHA256)
+        // x (unquoted, double-quoted, single-quoted, escaped-quoted)
+        // x (tight/spaced ',', tight/spaced ';', spaces around '=', empty value, internal list vs normal param)
+        // x (clean adjacent boundary: whitespace, '|', ')', '}' & normal prose)
+        // x (fail-closed malformed/unclosed cases: zero partial redaction, preserve post-boundary context).
+        record MatrixCase(String name, String input, List<String> mustRedact, List<String> mustPreserve) {}
+
+        List<MatrixCase> matrix = List.of(
+                // 1. Cookie / Set-Cookie: tight & spaced ';', spaces around '=', internal comma list, empty value, all 4 quote forms
+                new MatrixCase(
+                        "cookie-tight-spaced-quotes-empty-internal-comma",
+                        "Cookie: prefs=dark,compact;a=SYN_M01 ; b = \"SYN_M02;x\" ; c = 'SYN_M03;y' ; d = \\\"SYN_M04;z\\\" ; e = ; f=SYN_M05 adjWs=ok",
+                        List.of("SYN_M01", "SYN_M02", "SYN_M03", "SYN_M04", "SYN_M05"),
+                        List.of("adjWs=ok")),
+                new MatrixCase(
+                        "set-cookie-expires-flags-paren-boundary",
+                        "(Set-Cookie: sid = \"SYN_M06\" ; Expires=Wed, 29 Dec 2026 12:00:00 GMT; HttpOnly; Secure; Partitioned; k=SYN_M07) adjParen=ok",
+                        List.of("SYN_M06", "SYN_M07"),
+                        List.of(") adjParen=ok")),
+
+                // 2. Digest: tight/spaced ',', tight/spaced ';', empty value, all 4 quote forms
+                new MatrixCase(
+                        "digest-comma-tight-spaced-quotes-empty",
+                        "Digest username=\"SYN_M08,a\",realm = 'SYN_M09,b' , nonce = , cnonce=\\\"SYN_M10,c\\\",response=SYN_M11 adjWs=ok",
+                        List.of("SYN_M08", "SYN_M09", "SYN_M10", "SYN_M11"),
+                        List.of("adjWs=ok")),
+                new MatrixCase(
+                        "digest-semicolon-tight-and-spaced",
+                        "Digest realm=SYN_M12;nonce=SYN_M13; response = \"SYN_M14\" ; opaque='SYN_M15' | adjPipe=ok",
+                        List.of("SYN_M12", "SYN_M13", "SYN_M14", "SYN_M15"),
+                        List.of("| adjPipe=ok")),
+                new MatrixCase(
+                        "digest-semicolon-unquoted-space-after-semi",
+                        "Digest username=SYN_M16; response=SYN_M17 adjWs=ok",
+                        List.of("SYN_M16", "SYN_M17"),
+                        List.of("adjWs=ok")),
+
+                // 3. OAuth: tight/spaced ',', ';', single/double/escaped quotes, brace boundary
+                new MatrixCase(
+                        "oauth-comma-semi-quotes-brace-boundary",
+                        "{OAuth oauth_consumer_key=SYN_M18, oauth_token = 'SYN_M19;t'; oauth_signature = \\\"SYN_M20,s\\\"} adjBrace=ok",
+                        List.of("SYN_M18", "SYN_M19", "SYN_M20"),
+                        List.of("} adjBrace=ok")),
+
+                // 4. AWS4-HMAC-SHA256: internal semicolon list vs normal params & clean whitespace boundary
+                new MatrixCase(
+                        "aws4-internal-semicolon-list-then-normal-param",
+                        "AWS4-HMAC-SHA256 Credential=SYN_M21/20261229/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date;x-amz-content-sha256, Signature=SYN_M22 adjWs=ok",
+                        List.of("SYN_M21", "SYN_M22", "x-amz-content-sha256"),
+                        List.of("adjWs=ok")),
+                new MatrixCase(
+                        "aws4-internal-semicolon-list-end-at-whitespace",
+                        "AWS4-HMAC-SHA256 Credential=SYN_M23/aws4_request, SignedHeaders=host;x-amz-date adjWs=ok",
+                        List.of("SYN_M23", "x-amz-date"),
+                        List.of("adjWs=ok")),
+
+                // 5. Fail-closed negative cases (zero partial redaction; preserve post-boundary context)
+                new MatrixCase(
+                        "failclosed-digest-semi-malformed-member",
+                        "Digest realm=\"SYN_M24\"; @bad_member; response=\"SYN_M25\" | adjPipe=ok",
+                        List.of("SYN_M24", "SYN_M25"),
+                        List.of("| adjPipe=ok")),
+                new MatrixCase(
+                        "failclosed-digest-abutted-quote",
+                        "Digest nonce=\"SYN_M26\"tail_junk, response=\"SYN_M27\" | adjPipe=ok",
+                        List.of("SYN_M26", "SYN_M27"),
+                        List.of("| adjPipe=ok")),
+                new MatrixCase(
+                        "failclosed-digest-leading-unclosed-quote",
+                        "Digest \"SYN_M28_UNCLOSED, response=\"SYN_M29\" | adjPipe=ok",
+                        List.of("SYN_M28_UNCLOSED", "SYN_M29"),
+                        List.of("| adjPipe=ok")),
+                new MatrixCase(
+                        "failclosed-oauth-unclosed-escaped-quote",
+                        "OAuth oauth_token=\\\"SYN_M30_ESC_UNCLOSED, oauth_signature=\\\"SYN_M31\\\" ) adjParen=ok",
+                        List.of("SYN_M30_ESC_UNCLOSED", "SYN_M31"),
+                        List.of(") adjParen=ok")),
+                new MatrixCase(
+                        "failclosed-aws4-malformed-first-token",
+                        "AWS4-HMAC-SHA256 broken_token, Signature=SYN_M32 | adjPipe=ok",
+                        List.of("SYN_M32"),
+                        List.of("| adjPipe=ok")),
+                new MatrixCase(
+                        "failclosed-cookie-unclosed-single-quote",
+                        "Cookie: a=SYN_M33; b='SYN_M34_UNCLOSED; c=SYN_M35 } adjBrace=ok",
+                        List.of("SYN_M33", "SYN_M34_UNCLOSED", "SYN_M35"),
+                        List.of("} adjBrace=ok")),
+
+                // 6. Normal prose negative-trigger control (must remain untouched)
+                new MatrixCase(
+                        "normal-prose-untouched",
+                        "Digest calculation failed | OAuth flow started | Cookie policy enabled",
+                        List.of(),
+                        List.of("Digest calculation failed", "OAuth flow started", "Cookie policy enabled"))
+        );
+
+        for (MatrixCase tc : matrix) {
+            String passthrough = io.github.zero.jvmdiag.redact.Redactor.redact(tc.input(), false);
+            for (String secret : tc.mustRedact()) {
+                assertTrue(passthrough.contains(secret), "Matrix positive arrival failed for " + tc.name() + ": " + secret);
+            }
+            String redacted = io.github.zero.jvmdiag.redact.Redactor.redact(tc.input(), true);
+            for (String secret : tc.mustRedact()) {
+                assertFalse(redacted.contains(secret), "Matrix leak in " + tc.name() + " for " + secret + " -> " + redacted);
+            }
+            assertFalse(redacted.contains("[REDACTED_SECRET]]"), "Dangling ']' in " + tc.name() + " -> " + redacted);
+            for (String keep : tc.mustPreserve()) {
+                assertTrue(redacted.contains(keep), "Matrix lost adjacent context '" + keep + "' in " + tc.name() + " -> " + redacted);
+            }
+        }
+
+        // Part B: Real CLI (Main.run) full + compact (BUDGET_EXCEEDED 1600B) bidirectional control
+        String headerPayload =
+                "Full thread dump OpenJDK 64-Bit Server VM (17.0.21) "
+                        + "Digest username=SYN_CLI01; response=SYN_CLI02 adjCliWs=ok | "
+                        + "AWS4-HMAC-SHA256 Credential=SYN_CLI03/aws4_request, SignedHeaders=host;x-amz-date, Signature=SYN_CLI04 adjAwsWs=ok | "
+                        + "Digest realm=\\\"SYN_CLI05\\\"; @bad; response=\\\"SYN_CLI06\\\" | adjCliPipe=ok";
+
+        String dump = "2026-12-29 15:00:00\n"
+                + headerPayload + "\n\n"
+                + "\"gw-worker-1 Digest username='SYN_CLI07'; @broken; response='SYN_CLI08' | keepGw1=ok\" "
+                + "#51 prio=5 tid=0x00007f4000000001 nid=0x501 waiting for monitor entry\n"
+                + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
+                + "\tat com.example.gw.GatewayFilter.handle(GatewayFilter.java:77)\n"
+                + "\t- waiting to lock <0x000000070000ee01> (a java.lang.Object)\n"
+                + "\t- locked <0x000000070000ee02> (a java.lang.Object)\n\n"
+                + "\"gw-worker-2 OAuth oauth_token='SYN_CLI09;x'; oauth_signature='SYN_CLI10' keepGw2=ok\" "
+                + "#52 prio=5 tid=0x00007f4000000002 nid=0x502 waiting for monitor entry\n"
+                + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
+                + "\tat com.example.gw.GatewayFilter.handle(GatewayFilter.java:77)\n"
+                + "\t- waiting to lock <0x000000070000ee02> (a java.lang.Object)\n"
+                + "\t- locked <0x000000070000ee01> (a java.lang.Object)\n\n"
+                + "Found one Java-level deadlock:\n"
+                + "=============================\n"
+                + "\"gw-worker-1 Digest username='SYN_CLI07'; @broken; response='SYN_CLI08' | keepGw1=ok\":\n"
+                + "  waiting to lock monitor 0x00007f000021 (object 0x000000070000ee01, a java.lang.Object),\n"
+                + "  which is held by \"gw-worker-2 OAuth oauth_token='SYN_CLI09;x'; oauth_signature='SYN_CLI10' keepGw2=ok\"\n"
+                + "  AWS4-HMAC-SHA256 broken_tok, Signature=SYN_CLI11 | keepAwsPipe=ok\n"
+                + "  Digest \"SYN_CLI12_UNCLOSED, response=\"SYN_CLI13\" | keepDigPipe=ok\n"
+                + "\"gw-worker-2 OAuth oauth_token='SYN_CLI09;x'; oauth_signature='SYN_CLI10' keepGw2=ok\":\n"
+                + "  waiting to lock monitor 0x00007f000022 (object 0x000000070000ee02, a java.lang.Object),\n"
+                + "  which is held by \"gw-worker-1 Digest username='SYN_CLI07'; @broken; response='SYN_CLI08' | keepGw1=ok\"\n\n"
+                + "Found 1 deadlock.\n";
+
+        Path dumpFile = tmp.resolve("composite_cross_product_dump.txt");
+        Files.writeString(dumpFile, dump, StandardCharsets.UTF_8);
+
+        List<String> allCliMarkers = List.of(
+                "SYN_CLI01", "SYN_CLI02", "SYN_CLI03", "SYN_CLI04", "SYN_CLI05", "SYN_CLI06",
+                "SYN_CLI07", "SYN_CLI08", "SYN_CLI09", "SYN_CLI10",
+                "SYN_CLI11", "SYN_CLI12_UNCLOSED", "SYN_CLI13"
+        );
+        List<String> headerCliMarkers = List.of(
+                "SYN_CLI01", "SYN_CLI02", "SYN_CLI03", "SYN_CLI04", "SYN_CLI05", "SYN_CLI06"
+        );
+
+        java.io.ByteArrayOutputStream unredOut = new java.io.ByteArrayOutputStream();
+        java.io.ByteArrayOutputStream errOut = new java.io.ByteArrayOutputStream();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "--no-redact", dumpFile.toString()},
+                new java.io.PrintStream(unredOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String unredactedFull = unredOut.toString(StandardCharsets.UTF_8);
+        for (String marker : allCliMarkers) {
+            assertTrue(unredactedFull.contains(marker), "Full CLI positive arrival failed: " + marker);
+        }
+
+        java.io.ByteArrayOutputStream redOut = new java.io.ByteArrayOutputStream();
+        errOut.reset();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", dumpFile.toString()},
+                new java.io.PrintStream(redOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String redactedFull = redOut.toString(StandardCharsets.UTF_8);
+        JstackReport fullReport = mapper.readValue(redactedFull, JstackReport.class);
+        assertTrue(fullReport.redacted());
+        assertFalse(fullReport.budgetExceeded());
+        assertTrue(validator.validate(fullReport, 12_288).isEmpty());
+        for (String marker : allCliMarkers) {
+            assertFalse(redactedFull.contains(marker), "Full CLI leaked cross-product marker: " + marker);
+        }
+        assertTrue(redactedFull.contains("adjCliWs=ok"));
+        assertTrue(redactedFull.contains("adjAwsWs=ok"));
+        assertTrue(redactedFull.contains("adjCliPipe=ok"));
+        assertTrue(redactedFull.contains("keepGw1=ok"));
+        assertTrue(redactedFull.contains("keepGw2=ok"));
+        assertTrue(redactedFull.contains("keepAwsPipe=ok"));
+        assertTrue(redactedFull.contains("keepDigPipe=ok"));
+        assertTrue(redactedFull.contains("GatewayFilter.java:77"));
+
+        // Compact BUDGET_EXCEEDED bidirectional control
+        java.io.ByteArrayOutputStream compactUnredOut = new java.io.ByteArrayOutputStream();
+        errOut.reset();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "--no-redact", "--max-bytes", "1600", dumpFile.toString()},
+                new java.io.PrintStream(compactUnredOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String unredactedCompact = compactUnredOut.toString(StandardCharsets.UTF_8);
+        for (String marker : headerCliMarkers) {
+            assertTrue(unredactedCompact.contains(marker), "Compact CLI positive arrival failed: " + marker);
+        }
+
+        java.io.ByteArrayOutputStream compactRedOut = new java.io.ByteArrayOutputStream();
+        errOut.reset();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "--max-bytes", "1600", dumpFile.toString()},
+                new java.io.PrintStream(compactRedOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String redactedCompact = compactRedOut.toString(StandardCharsets.UTF_8);
+        JstackReport compactReport = mapper.readValue(redactedCompact, JstackReport.class);
+        assertTrue(compactReport.budgetExceeded());
+        assertTrue(validator.validate(compactReport, 1600).isEmpty());
+        for (String marker : allCliMarkers) {
+            assertFalse(redactedCompact.contains(marker), "Compact CLI leaked cross-product marker: " + marker);
+        }
+        assertTrue(redactedCompact.contains("adjCliWs=ok"));
+        assertTrue(redactedCompact.contains("adjAwsWs=ok"));
+        assertTrue(redactedCompact.contains("adjCliPipe=ok"));
+    }
 }

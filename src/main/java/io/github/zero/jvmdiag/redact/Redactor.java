@@ -391,6 +391,10 @@ public final class Redactor {
                 return true;
             }
         }
+        char first = s.charAt(pos);
+        if (first == '"' || first == '\'' || (first == '\\' && pos + 1 < n && s.charAt(pos + 1) == '"')) {
+            return true;
+        }
         return scheme.equalsIgnoreCase("AWS4-HMAC-SHA256");
     }
 
@@ -416,10 +420,15 @@ public final class Redactor {
             }
             if (afterWs < n && s.charAt(afterWs) == ';') {
                 int nextPos = skipHorizontalWs(s, afterWs + 1);
+                if (nextPos >= n || isSafeBoundary(s.charAt(nextPos))) {
+                    return afterWs + 1;
+                }
                 if (looksLikeKeyEquals(s, nextPos)) {
                     p = nextPos;
                     continue;
                 }
+                // Malformed or unparseable member after ';' -> fail-closed rather than partial redaction.
+                return scanFailClosedBoundary(s, afterWs);
             }
             return lastValidEnd;
         }
@@ -443,8 +452,9 @@ public final class Redactor {
             return -1;
         }
         int valStart = skipHorizontalWs(s, afterNameWs + 1);
-        if (valStart >= n || isSafeBoundary(s.charAt(valStart))) {
-            return -1;
+        if (valStart >= n || s.charAt(valStart) == ',' || s.charAt(valStart) == ';' || isSafeBoundary(s.charAt(valStart))) {
+            // Empty auth parameter value before delimiter or clean boundary (e.g. "nonce=, response=...").
+            return valStart;
         }
         int placeholderEnd = matchPlaceholder(s, valStart);
         if (placeholderEnd > valStart) {
@@ -465,6 +475,17 @@ public final class Redactor {
             char c = s.charAt(p);
             if (c == ',' || c == '"' || c == '\'' || isHorizontalWs(c) || isSafeBoundary(c)) {
                 break;
+            }
+            if (c == ';') {
+                // Distinguish internal semicolon list (e.g. SignedHeaders=host;x-amz-date, no space & no '=' in next item)
+                // from a ';'-separated next parameter (e.g. realm=api;nonce=... or realm=api; ...).
+                int nextAfterSemi = skipHorizontalWs(s, p + 1);
+                if (p + 1 < n && isHorizontalWs(s.charAt(p + 1))) {
+                    break;
+                }
+                if (nextAfterSemi >= n || isSafeBoundary(s.charAt(nextAfterSemi)) || looksLikeKeyEquals(s, nextAfterSemi)) {
+                    break;
+                }
             }
             p++;
         }
