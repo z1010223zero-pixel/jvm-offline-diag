@@ -48,6 +48,7 @@ jobs:
           python3 scripts/validate_schema.py schemas/jstack-report-v1.1.json /tmp/diag-out/*.json
           python3 scripts/verify_schema_compat.py --v10-schema schemas/jstack-report-v1.json --v11-schema schemas/jstack-report-v1.1.json --v11-sample /tmp/diag-out/bt01.json
           python3 scripts/verify_jdk21_live.py --fixtures-dir fixtures/jstack --out-dir /tmp/diag-out --expected-major 17
+          python3 scripts/verify_agent_e2e_receipt.py --self-test --schema schemas/jstack-report-v1.1.json --fixtures-dir fixtures/jstack --skill-file skill/SKILL.md --cli-out-dir /tmp/diag-out
 
       - name: Run pinned TDA 3.2 baseline comparison on BT-01..BT-04
         run: |

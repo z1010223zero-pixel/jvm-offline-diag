@@ -1,6 +1,6 @@
 # Phase 1 Coding Agent End-to-End Verification Protocol
 
-> **Current Status**: `READY_FOR_REVIEW` — Live blind Coding Agent E2E execution completed on `2026-12-29` (`OpenCode 1.19.6` + `opencode/deepseek-v4.1-flash-free` in an isolated Linux cloud sandbox against `main@ba5da49df0d271f8baa5227fa23d674f3e9d03a5`). Sanitized transcripts, tool traces, and fixture SHA-256 hashes are recorded in [`docs/evidence/agent-e2e-opencode-2026-12-29.json`](evidence/agent-e2e-opencode-2026-12-29.json). Phase 2 remains gated until independent audit verifies this E2E evidence.
+> **Current Status**: `AUTHOR-RUN / PARTIAL` (Audit 018 @ `90b7730`) — Prior blind Coding Agent E2E run on `2026-12-29` (`OpenCode 1.19.6` + `opencode/deepseek-v4.1-flash-free` against `main@ba5da49df0d271f8baa5227fa23d674f3e9d03a5`, [`docs/evidence/agent-e2e-opencode-2026-12-29.json`](evidence/agent-e2e-opencode-2026-12-29.json)) predates `DOT-005`/`DOT-011`/`DOT-012` fixes and omitted raw CLI `stdout`/`stderr`, exit codes, and `provider_discovery` receipts. Phase 2 remains strictly gated until a refreshed v2.0.0 live Coding Agent receipt pinned to the current `main` artifact passes [`scripts/verify_agent_e2e_receipt.py`](../scripts/verify_agent_e2e_receipt.py) and independent audit.
 
 ## 1. Preconditions
 
@@ -24,4 +24,24 @@
 
 | Run Date (UTC) | Agent & Model | Repo SHA | Cases Executed | Result | Audit Notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `2026-12-29` | `OpenCode 1.19.6` / `opencode/deepseek-v4.1-flash-free` | `ba5da49df0d271f8baa5227fa23d674f3e9d03a5` | `BT-01`..`BT-06` + `Compat Neg` (7/7 pass; `BT-06` passed on attempt 2) | `READY_FOR_REVIEW` | Executed in an isolated Linux cloud sandbox (`OpenJDK 21.0.12.1`, `Maven 3.9.9`) inside a blind workspace containing only `.opencode/skills/jvm-offline-diag/SKILL.md` (SHA-256 `a0a0dbdaa9c0101fdb06eccefa06a42ee1e2dec2b3a7458bdb78658cc440918d`), `pom.xml`, `src/main`, `target/classes`, and anonymized `cases/case_01..07` (no `src/test`, no `docs/`, no `ground_truth.json`). Full sanitized tool traces & responses in [`docs/evidence/agent-e2e-opencode-2026-12-29.json`](evidence/agent-e2e-opencode-2026-12-29.json). **Honest caveats**: (1) `BT-01`..`BT-06` auto-loaded `tool=skill` (`jvm-offline-diag`) first and ran the CLI before any raw dump read, while `Compat Neg` read `SKILL.md` directly via `tool=read` and enforced the `1.1.0` refusal; (2) after receiving CLI JSON, the model ran small targeted raw-line spot-checks on 5/6 dump cases (`BT-04` had zero raw reads); (3) `BT-06` attempt 1 (`ses_d4092cfa0ffe0mRCOD3IrdeAIa`) failed when headless OpenCode auto-rejected a `/tmp/jvmd` redirect outside the workspace, and attempt 2 (`ses_d4090a068ffenlEC8vvK6IbfxB`) passed with both cycles & exact ranges `[165,188]` / `[190,215]`; (4) requires installing `skill/SKILL.md` into `.opencode/skills/jvm-offline-diag/SKILL.md` for OpenCode project-level discovery; (5) single external agent/model tested so far. |
+| `2026-12-29` | `OpenCode 1.19.6` / `opencode/deepseek-v4.1-flash-free` | `ba5da49df0d271f8baa5227fa23d674f3e9d03a5` | `BT-01`..`BT-06` + `Compat Neg` (7/7 pass; `BT-06` passed on attempt 2) | `AUTHOR-RUN / PARTIAL` | Executed in an isolated Linux cloud sandbox (`OpenJDK 21.0.12.1`, `Maven 3.9.9`) inside a blind workspace containing only `.opencode/skills/jvm-offline-diag/SKILL.md` (SHA-256 `a0a0dbdaa9c0101fdb06eccefa06a42ee1e2dec2b3a7458bdb78658cc440918d`), `pom.xml`, `src/main`, `target/classes`, and anonymized `cases/case_01..07` (no `src/test`, no `docs/`, no `ground_truth.json`). Full sanitized tool traces & responses in [`docs/evidence/agent-e2e-opencode-2026-12-29.json`](evidence/agent-e2e-opencode-2026-12-29.json). **Honest caveats**: (1) `BT-01`..`BT-06` auto-loaded `tool=skill` (`jvm-offline-diag`) first and ran the CLI before any raw dump read, while `Compat Neg` read `SKILL.md` directly via `tool=read` and enforced the `1.1.0` refusal; (2) after receiving CLI JSON, the model ran small targeted raw-line spot-checks on 5/6 dump cases (`BT-04` had zero raw reads); (3) `BT-06` attempt 1 (`ses_d4092cfa0ffe0mRCOD3IrdeAIa`) failed when headless OpenCode auto-rejected a `/tmp/jvmd` redirect outside the workspace, and attempt 2 (`ses_d4090a068ffenlEC8vvK6IbfxB`) passed with both cycles & exact ranges `[165,188]` / `[190,215]`; (4) requires installing `skill/SKILL.md` into `.opencode/skills/jvm-offline-diag/SKILL.md` for OpenCode project-level discovery; (5) single external agent/model tested so far; (6) Audit 014b–018 marked this run `AUTHOR-RUN / PARTIAL` because it predates current `main` fixes and lacks full CLI `stdout`/`stderr`, exit codes, and `provider_discovery` receipts. |
+
+## 4. Mechanical Receipt Verification Gate (`receipt_version: 2.0.0`)
+
+Every refreshed live Coding Agent E2E receipt MUST include:
+- Top-level `receipt_version: "2.0.0"`, 40-char `repo_sha` pinned to the tested `main` commit, `skill_sha256` matching `skill/SKILL.md`, `blind_isolation` flags, and `provider_discovery` (`agent_version`, `model_id`, `skill_discovered: true`, `discovery_command`, `discovery_exit_code: 0`, non-empty `discovery_stdout`).
+- Per-case `cli_receipt` (`command`, `exit_code: 0`, full `stdout`, `stderr`, and `stdout_sha256 == sha256(stdout)`) validated against `schemas/jstack-report-v1.1.json`.
+- Per-claim `evidence_citations` (`evidence_id`, `source_file_id`, `raw_line_range`) cross-checked verbatim against `cli_receipt.stdout` and `final_response`.
+
+Verify a live receipt with:
+
+```bash
+python3 scripts/verify_agent_e2e_receipt.py \
+  --receipt docs/evidence/<receipt>.json \
+  --schema schemas/jstack-report-v1.1.json \
+  --fixtures-dir fixtures/jstack \
+  --skill-file skill/SKILL.md \
+  --expected-sha <40-hex-main-sha>
+```
+
+CI runs `scripts/verify_agent_e2e_receipt.py --self-test` (1 positive baseline + 9 controlled negative mutations) to verify the gate script itself; `--self-test` is strictly a verifier check and does **not** substitute for a live Coding Agent E2E run.
