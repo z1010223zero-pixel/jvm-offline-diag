@@ -214,3 +214,12 @@ JDK21 冒烟门槛实质推进；全量真值和 live Skill 未通过，Phase 2/
 - DOT001–004/006–011、#2–6保持此前限定验收。真实外部 Agent 仍 AUTHOR-RUN / PARTIAL，本轮未改变协议、会话回执或夹具；仍须固定当前制品、完整CLI stdout/stderr与退出码、逐条证据复核，不将CI通过等同Phase2/发布通过。
 
 本轮仅维护独立审计文档及已授权Issue。
+
+## 审核记录 016 · 2026-12-29 13:10（UTC+8）
+
+审核对象：[main@6185f5b](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/6185f5b7f8def8fe995ba916ca13405ca9b537f6)，完整 SHA `6185f5b7f8def8fe995ba916ca13405ca9b537f6`；独立模型 GPT-6.2 Astra Ultra。相对上轮向前2、落后0，3文件，基础保护和审计链一致。[精确 CI 52449160671/JDK17 job162250745283](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52449160671/job/162250745283) 与 [JDK21 job162250745653](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52449160671/job/162250745653) 各51/51、零失败或跳过（脱敏4/4）；9/12输入、12/12及18/18变异负例，固定TDA基线通过。artifact18113708094 15000B sha256:3ee54d6c1e7cb63206e67c1510ca12d5179490b34087d45c9b4872acbec01132（日志，未下载解包）。独立源码、差异与原CI核查，未运行仓库代码。
+
+- **DOT-005 · P1 · PARTIAL，[#1](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/1) OPEN**：Redactor:73–85,124–134 带引号、转义、多成员的普通复合字段已改善；RedactionCompletenessTest:425–537 全量14个合成标记正向到达并消失，紧凑1600B有5个正向到达、14个均未出现，正常邻接内容及栈帧保留。上一轮具体问题已通过。新解析器仍需保证声明支持的完整合法成员语法，以及无法识别整个字段时的保守处理；正常邻接上下文也须保留。以有限语法清单、合成合法边界与不能解析时的安全拒绝/整段处理、完整/紧凑双向控制作为终验，不无限扩展到任意无标识业务秘密。[补充评论](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/1#issuecomment-8175081845)回读；未观察真实泄漏，敏感细节不公开。
+- #2–7、DOT001–004/006–012 保持原限定 VERIFIED。真实 Agent 仍 AUTHOR-RUN / PARTIAL，本轮未改变协议、夹具或会话回执；固定当前制品以及完整CLI输出与退出状态的独立验证仍缺，尚不批准Phase2/发布。
+
+本轮仅维护独立审计文档及授权Issue。
