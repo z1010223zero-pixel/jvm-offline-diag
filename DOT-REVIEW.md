@@ -241,3 +241,11 @@ JDK21 冒烟门槛实质推进；全量真值和 live Skill 未通过，Phase 2/
 - **#1–7 全部CLOSED，DOT001–012按原限定VERIFIED**。真实Agent仍AUTHOR-RUN / PARTIAL，本轮无新provider discovery / 实际工具调用 / 盲测与完整CLI回执。不自动批准Phase2或发布。
 
 本轮仅维护独立审计文档及授权Issue。
+
+## 审核记录 020 · 2026-12-29 17:10（UTC+8）
+
+审核对象：[main@d13d62d](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/d13d62dcda09ad55235afd7cceebe30022af3628)，完整 SHA `d13d62dcda09ad55235afd7cceebe30022af3628`；独立模型 GPT-6.2 Astra Ultra。第019轮仅文档同步及CI复查，无实质变化，未追加以免互相引用循环。本轮相对该SHA向前1、落后0，3文件；基础保护和审计链一致。[精确 CI 52487279400/JDK17 job162376349557](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52487279400/job/162376349557) 与 [JDK21 job162376349926](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52487279400/job/162376349926) 各53/53、零失败/跳过，脱敏6/6、9/12输入、12/12与18/18变异、固定TDA通过；artifact18128934077 15016B sha256:f4f945b0a6c95b982d30b678492d37eff7a4415922b3e81bac7750d20abbfcd4（日志，未解包）。仅JDK17 CI新增回执验证器合成1正+9负，全部通过；未运行仓库新脚本。
+
+- **Agent v2回执验证器 · PARTIAL（新增结构预检）**：verify_agent_e2e_receipt.py:73–119,177–220,231–250 核对固定Skill/输入哈希、回执元数据、CLI退出状态及stdout摘要/Schema、列出的引用ID/范围；401–437合成正负控通过。AGENT_E2E_PROTOCOL.md明确旧live结果仍AUTHOR-RUN / PARTIAL，本轮没有新的外部Agent真实回执。
+- **DOT-013 · P2 · OPEN（机械回执不是独立运行及语义证明）**：verify_agent_e2e_receipt.py:157–159,183–209,424 的trace非空和自报布尔不足以验证真实工具事件及顺序；166–181,217–220未把报告输入及制品与外部固定哈希绑定，Compat Neg:171–175提前跳过样本核对。231–250,276–301核查列出的引用与有限关键词，不能证明结论逐条对应真实fact/signal/refusal或相反结论不存在。建议固定当前制品/运行环境/真实会话工具事件及其CLI stdout/stderr/退出码、原始输入与报告inputs摘要一致、兼容负例单独固定；增加事件顺序互换、合法但不同输入报告、错配因果证据等否定控制。有限关键词检查保留为预检，语义对照须独立逐条判读，不能宣称已自动证明所有诊断含义。无已观测真实Agent误判；此为验收工具边界，并非旧CLI缺陷回归。
+- #1–7均CLOSED，DOT001–012限定VERIFIED；真实Agent仍AUTHOR-RUN / PARTIAL，Phase2及发布待独立终验。本轮仅维护独立审计文档，不新建Issue。
