@@ -26,12 +26,16 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `2026-12-29` | `OpenCode 1.19.6` / `opencode/deepseek-v4.1-flash-free` | `ba5da49df0d271f8baa5227fa23d674f3e9d03a5` | `BT-01`..`BT-06` + `Compat Neg` (7/7 pass; `BT-06` passed on attempt 2) | `AUTHOR-RUN / PARTIAL` | Executed in an isolated Linux cloud sandbox (`OpenJDK 21.0.12.1`, `Maven 3.9.9`) inside a blind workspace containing only `.opencode/skills/jvm-offline-diag/SKILL.md` (SHA-256 `a0a0dbdaa9c0101fdb06eccefa06a42ee1e2dec2b3a7458bdb78658cc440918d`), `pom.xml`, `src/main`, `target/classes`, and anonymized `cases/case_01..07` (no `src/test`, no `docs/`, no `ground_truth.json`). Full sanitized tool traces & responses in [`docs/evidence/agent-e2e-opencode-2026-12-29.json`](evidence/agent-e2e-opencode-2026-12-29.json). **Honest caveats**: (1) `BT-01`..`BT-06` auto-loaded `tool=skill` (`jvm-offline-diag`) first and ran the CLI before any raw dump read, while `Compat Neg` read `SKILL.md` directly via `tool=read` and enforced the `1.1.0` refusal; (2) after receiving CLI JSON, the model ran small targeted raw-line spot-checks on 5/6 dump cases (`BT-04` had zero raw reads); (3) `BT-06` attempt 1 (`ses_d4092cfa0ffe0mRCOD3IrdeAIa`) failed when headless OpenCode auto-rejected a `/tmp/jvmd` redirect outside the workspace, and attempt 2 (`ses_d4090a068ffenlEC8vvK6IbfxB`) passed with both cycles & exact ranges `[165,188]` / `[190,215]`; (4) requires installing `skill/SKILL.md` into `.opencode/skills/jvm-offline-diag/SKILL.md` for OpenCode project-level discovery; (5) single external agent/model tested so far; (6) Audit 014b–018 marked this run `AUTHOR-RUN / PARTIAL` because it predates current `main` fixes and lacks full CLI `stdout`/`stderr`, exit codes, and `provider_discovery` receipts. |
 
-## 4. Mechanical Receipt Verification Gate (`receipt_version: 2.0.0`)
+## 4. Structural Pre-Check Gate (`receipt_version: 2.0.0`)
+
+> **Scope Boundary (`DOT-013`)**: [`scripts/verify_agent_e2e_receipt.py`](../scripts/verify_agent_e2e_receipt.py) is a deterministic **structural pre-check** — it is **not** an independent live run and **not** a complete semantic proof of diagnostic prose. Keyword/rubric checks only screen for obvious omissions or contradictions; independent human/model semantic review is still required before closing Phase 1.
 
 Every refreshed live Coding Agent E2E receipt MUST include:
-- Top-level `receipt_version: "2.0.0"`, 40-char `repo_sha` pinned to the tested `main` commit, `skill_sha256` matching `skill/SKILL.md`, `blind_isolation` flags, and `provider_discovery` (`agent_version`, `model_id`, `skill_discovered: true`, `discovery_command`, `discovery_exit_code: 0`, non-empty `discovery_stdout`).
-- Per-case `cli_receipt` (`command`, `exit_code: 0`, full `stdout`, `stderr`, and `stdout_sha256 == sha256(stdout)`) validated against `schemas/jstack-report-v1.1.json`.
-- Per-claim `evidence_citations` (`evidence_id`, `source_file_id`, `raw_line_range`) cross-checked verbatim against `cli_receipt.stdout` and `final_response`.
+- Top-level `receipt_version: "2.0.0"`, 40-char `repo_sha` pinned to the tested `main` commit, `skill_sha256` matching `skill/SKILL.md`, `artifact_pin` (`artifact_sha256` 64-hex digest + `java_version`), `blind_isolation` flags, and `provider_discovery` (`agent_version`, `model_id`, `skill_discovered: true`, `discovery_command`, `discovery_exit_code: 0`, non-empty `discovery_stdout`).
+- Ordered `tool_trace` events (`seq` strictly increasing, `status: "completed"`) from which the pre-check independently derives CLI-before-raw-read ordering and binds the CLI `bash` event (`exit_code: 0`, `stdout_sha256`) to `cli_receipt` (never trusting self-reported booleans alone).
+- Per-case `cli_receipt` (`command`, `exit_code: 0`, full `stdout`, `stderr`, and `stdout_sha256 == sha256(stdout)`) validated against `schemas/jstack-report-v1.1.json`, with `report.inputs[].file_hash_sha256` and `byte_size` bound directly to the frozen fixtures in `fixtures/jstack`.
+- `Compat Neg` fixture hash pinning (`expected_input_sha256` matched in `input_files_sha256`) and trace verification confirming the agent read the pinned negative fixture before refusing `1.0.0`/transitional JSON.
+- Per-claim `evidence_citations` (`evidence_id`, `source_file_id`, `raw_line_range`) cross-checked verbatim against `cli_receipt.stdout`, `final_response`, AND causal linkage to the case's `confirmed_facts` / `signals` (including both independent deadlock facts on `BT-06`), plus contradiction screening (e.g., rejecting `"confirmed hang"` on `BT-03`).
 
 Verify a live receipt with:
 
@@ -44,4 +48,4 @@ python3 scripts/verify_agent_e2e_receipt.py \
   --expected-sha <40-hex-main-sha>
 ```
 
-CI runs `scripts/verify_agent_e2e_receipt.py --self-test` (1 positive baseline + 9 controlled negative mutations) to verify the gate script itself; `--self-test` is strictly a verifier check and does **not** substitute for a live Coding Agent E2E run.
+CI runs `scripts/verify_agent_e2e_receipt.py --self-test` (1 positive baseline + 13 controlled negative mutations covering metadata tampering, swapped tool order, valid-report-wrong-input substitution, mismatched causal evidence, and unread `Compat Neg`) to verify the pre-check script itself; `--self-test` does **not** substitute for a live Coding Agent E2E run.
