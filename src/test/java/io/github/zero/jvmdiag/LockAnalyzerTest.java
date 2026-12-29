@@ -408,4 +408,66 @@ class LockAnalyzerTest {
                 "Each deadlock fact must uniquely attribute its own cycle participants"
         );
     }
+
+    @Test
+    void conflictingDuplicateTidInMalformedDumpRefusesCycleInferenceWithoutCrossAttribution(@TempDir Path tmp) throws Exception {
+        // Malformed/concatenated dump where two distinct thread blocks share the SAME tid=0x00007f0000009999,
+        // plus an independent non-conflicting monitor deadlock pair in the same dump.
+        String dump = """
+                2026-12-29 02:20:00
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1):
+
+                "dup-alpha" #10 prio=5 os_prio=0 tid=0x00007f0000009999 nid=0x501 waiting for monitor entry
+                   java.lang.Thread.State: BLOCKED (on object monitor)
+                \tat com.example.Dup.stepA(Dup.java:10)
+                \t- waiting to lock <0x000000070000aa02> (a java.lang.Object)
+                \t- locked <0x000000070000aa01> (a java.lang.Object)
+
+                "dup-beta" #11 prio=5 os_prio=0 tid=0x00007f0000009999 nid=0x502 waiting for monitor entry
+                   java.lang.Thread.State: BLOCKED (on object monitor)
+                \tat com.example.Dup.stepB(Dup.java:20)
+                \t- waiting to lock <0x000000070000aa01> (a java.lang.Object)
+                \t- locked <0x000000070000aa02> (a java.lang.Object)
+
+                "clean-one" #20 prio=5 os_prio=0 tid=0x00007f0000008001 nid=0x601 waiting for monitor entry
+                   java.lang.Thread.State: BLOCKED (on object monitor)
+                \tat com.example.Clean.one(Clean.java:11)
+                \t- waiting to lock <0x000000070000bb02> (a java.lang.Object)
+                \t- locked <0x000000070000bb01> (a java.lang.Object)
+
+                "clean-two" #21 prio=5 os_prio=0 tid=0x00007f0000008002 nid=0x602 waiting for monitor entry
+                   java.lang.Thread.State: BLOCKED (on object monitor)
+                \tat com.example.Clean.two(Clean.java:22)
+                \t- waiting to lock <0x000000070000bb01> (a java.lang.Object)
+                \t- locked <0x000000070000bb02> (a java.lang.Object)
+                """;
+
+        Path dumpFile = tmp.resolve("dup_tid_malformed.txt");
+        Files.writeString(dumpFile, dump, StandardCharsets.UTF_8);
+
+        JstackAnalyzer fullAnalyzer = new JstackAnalyzer(mapper);
+        JstackReport report = fullAnalyzer.analyze(List.of(dumpFile), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(report, 12_288).isEmpty());
+
+        // Conflicting dup-alpha/dup-beta MUST NOT be inferred as a VERIFIED_LOCK_CYCLE
+        assertEquals(1, report.confirmedFacts().size(), "Only the non-conflicting clean-one/clean-two cycle may be confirmed");
+        var fact = report.confirmedFacts().get(0);
+        assertEquals("VERIFIED_LOCK_CYCLE", fact.code());
+        assertTrue(fact.summary().contains("clean-one") && fact.summary().contains("clean-two"));
+        assertFalse(fact.summary().contains("dup-alpha") || fact.summary().contains("dup-beta"));
+
+        // Explicit conservative refusal must be emitted referencing conflicting thread evidence
+        assertTrue(report.refusals().stream().anyMatch(r ->
+                "INSUFFICIENT_EVIDENCE".equals(r.code())
+                        && r.reason().contains("tid=0x00007f0000009999")
+                        && r.evidenceIds().size() == 2));
+
+        // Non-conflicting control: when dup-beta has a distinct tid, both cycles are cleanly confirmed with zero refusals
+        Path cleanControlFile = tmp.resolve("distinct_tid_control.txt");
+        Files.writeString(cleanControlFile, dump.replace("tid=0x00007f0000009999 nid=0x502", "tid=0x00007f0000009998 nid=0x502"), StandardCharsets.UTF_8);
+        JstackReport controlReport = fullAnalyzer.analyze(List.of(cleanControlFile), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(controlReport, 12_288).isEmpty());
+        assertEquals(2, controlReport.confirmedFacts().size(), "Distinct-tid control must detect both independent cycles");
+        assertTrue(controlReport.refusals().isEmpty(), "Distinct-tid control must emit zero refusals");
+    }
 }

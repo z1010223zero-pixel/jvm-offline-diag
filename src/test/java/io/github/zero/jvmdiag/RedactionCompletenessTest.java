@@ -179,4 +179,140 @@ class RedactionCompletenessTest {
                     "Header marker leaked into pruned JSON: " + marker);
         }
     }
+
+    @Test
+    void structuredQuotedEscapedAndCompositeAuthRedactedInFullAndCompactCliOutputs(@TempDir Path tmp) throws Exception {
+        String mJsonPwd = "synth_j_pwd_101";
+        String mJsonApiKey = "synth_j_key_102";
+        String mJsonDigestNonce = "synth_j_nonce_103";
+        String mJsonDigestResp = "synth_j_resp_104";
+        String mJsonCookieSid = "synth_j_sid_105";
+        String mJsonCookieCsrf = "synth_j_csrf_106";
+        String mEscSecret = "synth_esc_sec_107";
+        String mEscAwsCred = "synth_esc_cred_108";
+        String mEscAwsSig = "synth_esc_sig_109";
+        String mSingleQuotedKey = "synth_sq_key_110";
+        String mEscBearer = "synth_esc_bearer_111";
+        String mEscBasic = "synth_esc_basic_112";
+        String mOauthTok = "synth_oauth_tok_113";
+        String mOauthSig = "synth_oauth_sig_114";
+        String mHeaderAuth = "synth_hdr_tok_115";
+
+        List<String> allMarkers = List.of(
+                mJsonPwd, mJsonApiKey, mJsonDigestNonce, mJsonDigestResp,
+                mJsonCookieSid, mJsonCookieCsrf, mEscSecret, mEscAwsCred,
+                mEscAwsSig, mSingleQuotedKey, mEscBearer, mEscBasic,
+                mOauthTok, mOauthSig, mHeaderAuth
+        );
+
+        String dumpText = """
+                2026-12-29 02:00:00
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1 {"authorization": "Bearer synth_hdr_tok_115", "status": "healthy"}):
+
+                "Reference Handler" #2 daemon prio=10 os_prio=0 tid=0x00007f0000001001 nid=0x101 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+                \tat java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+
+                "struct-worker-1" #12 daemon prio=5 os_prio=0 tid=0x00007f0000002001 nid=0x201 waiting for monitor entry
+                   java.lang.Thread.State: BLOCKED (on object monitor)
+                \tat com.example.Billing.charge(Billing.java:42)
+                \t- waiting to lock <0x0000000700000002> (a java.lang.Object)
+                \t- locked <0x0000000700000001> (a java.lang.Object)
+                \t// {"password": "synth_j_pwd_101", "api_key": "synth_j_key_102", "status": "healthy"}
+                \t// {"authorization": "Digest username=\\\"u\\\", nonce=\\\"synth_j_nonce_103\\\", response=\\\"synth_j_resp_104\\\""}
+                \t// {"cookie": "sid=synth_j_sid_105; csrf=synth_j_csrf_106"}
+
+                "struct-worker-2" #13 daemon prio=5 os_prio=0 tid=0x00007f0000002002 nid=0x202 waiting for monitor entry
+                   java.lang.Thread.State: BLOCKED (on object monitor)
+                \tat com.example.Billing.refund(Billing.java:88)
+                \t- waiting to lock <0x0000000700000001> (a java.lang.Object)
+                \t- locked <0x0000000700000002> (a java.lang.Object)
+                \t// {\\\"client_secret\\\": \\\"part1\\\\\\\"synth_esc_sec_107\\\", \\\"authorization\\\": \\\"AWS4-HMAC-SHA256 Credential=synth_esc_cred_108/20261229/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=synth_esc_sig_109\\\"}
+                \t// 'signing_key': 'synth_sq_key_110' Bearer \\\"synth_esc_bearer_111\\\" Basic \\\"synth_esc_basic_112\\\"
+                \t// Authorization: OAuth oauth_token="synth_oauth_tok_113", oauth_signature="synth_oauth_sig_114"
+                """;
+
+        Path dumpFile = tmp.resolve("structured_auth_dump.txt");
+        Files.writeString(dumpFile, dumpText, StandardCharsets.UTF_8);
+
+        // 1. Real CLI bidirectional positive arrival control (--no-redact, full JSON)
+        java.io.ByteArrayOutputStream unredactedOut = new java.io.ByteArrayOutputStream();
+        java.io.ByteArrayOutputStream errOut = new java.io.ByteArrayOutputStream();
+        int rcUnred = Main.run(
+                new String[]{"jstack", "--no-redact", dumpFile.toString()},
+                new java.io.PrintStream(unredactedOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        );
+        assertEquals(0, rcUnred, "Unredacted CLI must succeed: " + errOut);
+        String unredactedJson = unredactedOut.toString(StandardCharsets.UTF_8);
+        for (String marker : allMarkers) {
+            assertTrue(
+                    unredactedJson.contains(marker) || unredactedJson.contains(jsonEscaped(marker)),
+                    "Positive arrival control failed: marker did not reach unredacted CLI JSON: " + marker
+            );
+        }
+
+        // 2. Real CLI default redaction (full JSON): zero marker leakage & zero half-replaced fragments
+        java.io.ByteArrayOutputStream redactedOut = new java.io.ByteArrayOutputStream();
+        errOut.reset();
+        int rcRed = Main.run(
+                new String[]{"jstack", dumpFile.toString()},
+                new java.io.PrintStream(redactedOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        );
+        assertEquals(0, rcRed, "Redacted CLI must succeed: " + errOut);
+        String redactedJson = redactedOut.toString(StandardCharsets.UTF_8);
+        JstackReport fullReport = mapper.readValue(redactedJson, JstackReport.class);
+        assertTrue(fullReport.redacted());
+        assertFalse(fullReport.budgetExceeded());
+        assertTrue(validator.validate(fullReport, 12_288).isEmpty());
+        for (String marker : allMarkers) {
+            assertFalse(
+                    redactedJson.contains(marker) || redactedJson.contains(jsonEscaped(marker)),
+                    "Marker leaked into redacted CLI JSON: " + marker
+            );
+        }
+        // Assert no half-replaced composite fragments remain
+        assertFalse(redactedJson.contains("part1"), "Escaped-quote prefix fragment leaked");
+        assertFalse(redactedJson.contains("Signature="), "Composite AWS4 Signature fragment leaked");
+        assertFalse(redactedJson.contains("oauth_signature="), "Composite OAuth fragment leaked");
+        assertFalse(redactedJson.contains("nonce="), "Composite Digest nonce fragment leaked");
+        assertFalse(redactedJson.contains("csrf="), "Composite Cookie csrf fragment leaked");
+        // Assert normal non-secret content, Java frames, lock IDs, and line ranges are preserved
+        assertTrue(redactedJson.contains("healthy"), "Non-secret structured value must be preserved");
+        assertTrue(redactedJson.contains("Billing.java:42"));
+        assertTrue(redactedJson.contains("0x0000000700000001"));
+        assertEquals(1, fullReport.confirmedFacts().size());
+        assertEquals("VERIFIED_LOCK_CYCLE", fullReport.confirmedFacts().get(0).code());
+
+        // 3. Compact BUDGET_EXCEEDED CLI bidirectional control (header marker arrives unredacted, gone redacted)
+        java.io.ByteArrayOutputStream compactUnredOut = new java.io.ByteArrayOutputStream();
+        errOut.reset();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "--no-redact", "--max-bytes", "1400", dumpFile.toString()},
+                new java.io.PrintStream(compactUnredOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String compactUnredJson = compactUnredOut.toString(StandardCharsets.UTF_8);
+        assertTrue(compactUnredJson.contains(mHeaderAuth), "Header marker must reach compact unredacted CLI JSON");
+
+        java.io.ByteArrayOutputStream compactRedOut = new java.io.ByteArrayOutputStream();
+        errOut.reset();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "--max-bytes", "1400", dumpFile.toString()},
+                new java.io.PrintStream(compactRedOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String compactRedJson = compactRedOut.toString(StandardCharsets.UTF_8);
+        JstackReport compactReport = mapper.readValue(compactRedJson, JstackReport.class);
+        assertTrue(compactReport.budgetExceeded());
+        assertTrue(validator.validate(compactReport, 1400).isEmpty());
+        for (String marker : allMarkers) {
+            assertFalse(
+                    compactRedJson.contains(marker) || compactRedJson.contains(jsonEscaped(marker)),
+                    "Marker leaked into compact CLI JSON: " + marker
+            );
+        }
+        assertTrue(compactRedJson.contains("healthy"));
+    }
 }

@@ -160,6 +160,7 @@ public final class JstackAnalyzer {
                     List.of()
             ));
         }
+        refusals.addAll(lockRes.refusals());
         refusals.addAll(poolRes.refusals());
 
         Summary summary = new Summary(

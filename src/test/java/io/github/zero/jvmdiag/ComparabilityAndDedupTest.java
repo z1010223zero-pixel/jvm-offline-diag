@@ -608,4 +608,67 @@ class ComparabilityAndDedupTest {
         assertTrue(confSessReport.comparability().checks().stream()
                 .anyMatch(c -> "CAPTURE_SESSION_IDENTITY".equals(c.check()) && !c.passed()));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void threeSamplesWithMiddleStateOrIdleChangePinIntermediateEvidenceAndHonorBudget(@TempDir Path tempDir) throws Exception {
+        String header = """
+                # jvm_instance_id=svc-mid:pid-77
+                %s
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1+2-1-deb12u1-Debian mixed mode, sharing):
+
+                "Reference Handler" #2 daemon prio=10 os_prio=0 tid=0x00007f0000001001 nid=0x101 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+                \tat java.lang.ref.Reference.waitForReferencePendingList(Native Method)
+
+                "Finalizer" #3 daemon prio=8 os_prio=0 tid=0x00007f0000001002 nid=0x102 in Object.wait()
+                   java.lang.Thread.State: WAITING (on object monitor)
+                \tat java.lang.Object.wait(Native Method)
+
+                "Signal Dispatcher" #4 daemon prio=9 os_prio=0 tid=0x00007f0000001003 nid=0x103 waiting on condition
+                   java.lang.Thread.State: RUNNABLE
+
+                "sync-worker-1" #12 daemon prio=5 os_prio=0 tid=0x00007f0000003001 nid=0x301 waiting
+                   java.lang.Thread.State: %s
+                \tat java.util.concurrent.LinkedBlockingQueue.take(LinkedBlockingQueue.java:435)
+                \tat java.util.concurrent.ThreadPoolExecutor.getTask(ThreadPoolExecutor.java:1062)
+                \tat java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1122)
+                """;
+
+        // First & last are WAITING (idle), middle d2 flips to BLOCKED (non-idle & state change)
+        Path d1 = tempDir.resolve("mid_d1.txt");
+        Path d2 = tempDir.resolve("mid_d2.txt");
+        Path d3 = tempDir.resolve("mid_d3.txt");
+        Files.writeString(d1, String.format(header, "2026-12-29 02:10:00", "WAITING (parking)"), StandardCharsets.UTF_8);
+        Files.writeString(d2, String.format(header, "2026-12-29 02:10:05", "BLOCKED (on object monitor)"), StandardCharsets.UTF_8);
+        Files.writeString(d3, String.format(header, "2026-12-29 02:10:10", "WAITING (parking)"), StandardCharsets.UTF_8);
+
+        JstackReport report = analyzer.analyze(List.of(d1, d2, d3), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(report, 12_288).isEmpty());
+        assertEquals("COMPARABLE", report.comparability().status());
+        assertEquals(1, report.signals().size());
+
+        var sig = report.signals().get(0);
+        assertFalse(sig.likelyIdleWorker(), "Middle BLOCKED sample must prevent likely_idle_worker=true");
+        assertEquals("MIXED", sig.details().get("thread_state"));
+        assertEquals(List.of("WAITING->BLOCKED->WAITING"), sig.details().get("state_sequences"));
+
+        // Deciding intermediate sample d2 MUST be traceable in signal.evidence_ids and report.evidence
+        boolean hasD1 = sig.evidenceIds().stream().anyMatch(id -> id.startsWith("ev-d1-"));
+        boolean hasD2 = sig.evidenceIds().stream().anyMatch(id -> id.startsWith("ev-d2-"));
+        boolean hasD3 = sig.evidenceIds().stream().anyMatch(id -> id.startsWith("ev-d3-"));
+        assertTrue(hasD1 && hasD2 && hasD3, "Evidence IDs must include first (d1), deciding middle (d2), and last (d3): " + sig.evidenceIds());
+        assertEquals(List.of("d2"), sig.details().get("intermediate_change_samples"));
+        List<String> interEvIds = (List<String>) sig.details().get("intermediate_change_evidence_ids");
+        assertEquals(1, interEvIds.size());
+        assertTrue(report.evidence().containsKey(interEvIds.get(0)));
+        assertTrue(report.evidence().get(interEvIds.get(0)).excerpt().contains("BLOCKED"));
+
+        // Tight budget must explicitly switch to BUDGET_EXCEEDED rather than dropping pinned d2 evidence
+        JstackReport tight = analyzer.analyze(List.of(d1, d2, d3), new JstackAnalyzer.Options(true, 3200, 30, 50_000_000L, 500_000));
+        assertTrue(validator.validate(tight, 3200).isEmpty());
+        assertTrue(tight.budgetExceeded(), "Tight budget must trigger explicit BUDGET_EXCEEDED");
+        assertTrue(tight.signals().isEmpty(), "Conclusions must be withheld rather than pretending evidence is complete");
+        assertTrue(tight.refusals().stream().anyMatch(r -> "BUDGET_EXCEEDED".equals(r.code())));
+    }
 }

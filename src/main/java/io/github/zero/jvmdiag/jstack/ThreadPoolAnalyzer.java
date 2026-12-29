@@ -14,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -26,12 +27,17 @@ import java.util.regex.Pattern;
  * - Enforces Issue #5: requires idle markers across ALL matched samples before classifying
  *   a cross-sample group as likely_idle_worker=true, preserves valid identical-stack signals
  *   when thread states vary across samples, and reports observed_states / state_sequences.
+ * - Enforces DOT-011 / Issue #6: for 3+ samples, registers and pins deciding intermediate-sample
+ *   evidence whenever a middle sample changes thread state or idle classification relative to
+ *   first/previous samples so readers can audit the decisive transition by evidence_id.
  * - Enforces DOT-005 (redacts all exported pool names, frames, and summaries).
  */
 public final class ThreadPoolAnalyzer {
 
     private static final Pattern TRAILING_DIGITS = Pattern.compile("(?<=[-_#])\\d+$");
     private static final Pattern POOL_NUM = Pattern.compile("pool-\\d+-thread-\\d+");
+    private static final int MAX_BASE_ENDPOINTS_PER_GROUP = 4;
+    private static final int MAX_INTERMEDIATE_EVIDENCE_PER_GROUP = 6;
 
     private static final List<String> IDLE_FRAME_MARKERS = List.of(
             "java.util.concurrent.ThreadPoolExecutor.getTask",
@@ -126,8 +132,13 @@ public final class ThreadPoolAnalyzer {
 
         if ("COMPARABLE".equals(comparabilityStatus) && dumps.size() >= 2) {
             ParsedDump first = dumps.get(0);
+            ParsedDump last = dumps.get(dumps.size() - 1);
             Map<String, List<List<ParsedThread>>> unchangedSeriesBySignature = new LinkedHashMap<>();
             Map<String, List<String>> evidenceIdsBySignature = new LinkedHashMap<>();
+            Map<String, Integer> baseEndpointCountBySignature = new LinkedHashMap<>();
+            Map<String, Set<String>> intermediateEvsBySignature = new LinkedHashMap<>();
+            Map<String, Set<String>> intermediateSamplesBySignature = new LinkedHashMap<>();
+            Map<String, Boolean> intermediateEvTruncatedBySignature = new LinkedHashMap<>();
             Map<String, Boolean> idleBySignature = new LinkedHashMap<>();
 
             for (ParsedThread t0 : first.threads()) {
@@ -169,16 +180,63 @@ public final class ThreadPoolAnalyzer {
                     idleBySignature.put(groupKey, idleAllSamples);
 
                     List<String> evs = evidenceIdsBySignature.computeIfAbsent(groupKey, k -> new ArrayList<>());
-                    if (evs.size() < 4) {
-                        String firstEv = LockAnalyzer.registerThreadEvidence(first, matchedAcrossDumps.get(0), redact, evidenceRegistry);
-                        if (!evs.contains(firstEv)) {
-                            evs.add(firstEv);
+                    int baseCount = baseEndpointCountBySignature.getOrDefault(groupKey, 0);
+                    Set<String> interEvs = intermediateEvsBySignature.computeIfAbsent(groupKey, k -> new LinkedHashSet<>());
+                    Set<String> interSamples = intermediateSamplesBySignature.computeIfAbsent(groupKey, k -> new LinkedHashSet<>());
+
+                    // DOT-011 / Issue #6: identify deciding intermediate samples (0 < d < N - 1) where
+                    // thread state or idle classification differs from the first or preceding sample.
+                    List<Integer> decidingMiddleIndices = new ArrayList<>();
+                    if (dumps.size() >= 3) {
+                        ParsedThread firstPt = matchedAcrossDumps.get(0);
+                        String firstState = firstPt.state() != null ? firstPt.state() : "UNKNOWN";
+                        boolean firstIdle = isLikelyIdleWorker(firstPt);
+                        for (int d = 1; d < dumps.size() - 1; d++) {
+                            ParsedThread midPt = matchedAcrossDumps.get(d);
+                            ParsedThread prevPt = matchedAcrossDumps.get(d - 1);
+                            String midState = midPt.state() != null ? midPt.state() : "UNKNOWN";
+                            String prevState = prevPt.state() != null ? prevPt.state() : "UNKNOWN";
+                            boolean midIdle = isLikelyIdleWorker(midPt);
+                            boolean prevIdle = isLikelyIdleWorker(prevPt);
+                            if (!Objects.equals(midState, firstState)
+                                    || !Objects.equals(midState, prevState)
+                                    || midIdle != firstIdle
+                                    || midIdle != prevIdle) {
+                                decidingMiddleIndices.add(d);
+                            }
                         }
-                        ParsedDump last = dumps.get(dumps.size() - 1);
-                        String lastEv = LockAnalyzer.registerThreadEvidence(last, matchedAcrossDumps.get(matchedAcrossDumps.size() - 1), redact, evidenceRegistry);
-                        if (!evs.contains(lastEv)) {
-                            evs.add(lastEv);
+                    }
+
+                    boolean includeEndpoints = baseCount < MAX_BASE_ENDPOINTS_PER_GROUP || !decidingMiddleIndices.isEmpty();
+                    if (includeEndpoints) {
+                        if (baseCount < MAX_BASE_ENDPOINTS_PER_GROUP) {
+                            String firstEv = LockAnalyzer.registerThreadEvidence(first, matchedAcrossDumps.get(0), redact, evidenceRegistry);
+                            if (!evs.contains(firstEv)) {
+                                evs.add(firstEv);
+                                baseCount++;
+                            }
                         }
+                        for (int midIdx : decidingMiddleIndices) {
+                            if (interEvs.size() < MAX_INTERMEDIATE_EVIDENCE_PER_GROUP) {
+                                ParsedDump midDump = dumps.get(midIdx);
+                                String midEv = LockAnalyzer.registerThreadEvidence(midDump, matchedAcrossDumps.get(midIdx), redact, evidenceRegistry);
+                                if (!evs.contains(midEv)) {
+                                    evs.add(midEv);
+                                }
+                                interEvs.add(midEv);
+                                interSamples.add(midDump.sourceFileId());
+                            } else {
+                                intermediateEvTruncatedBySignature.put(groupKey, true);
+                            }
+                        }
+                        if (baseCount < MAX_BASE_ENDPOINTS_PER_GROUP) {
+                            String lastEv = LockAnalyzer.registerThreadEvidence(last, matchedAcrossDumps.get(matchedAcrossDumps.size() - 1), redact, evidenceRegistry);
+                            if (!evs.contains(lastEv)) {
+                                evs.add(lastEv);
+                                baseCount++;
+                            }
+                        }
+                        baseEndpointCountBySignature.put(groupKey, baseCount);
                     }
                 }
             }
@@ -195,6 +253,9 @@ public final class ThreadPoolAnalyzer {
                 List<List<ParsedThread>> threadSeries = entry.getValue();
                 boolean idle = idleBySignature.get(groupKey);
                 List<String> evIds = evidenceIdsBySignature.get(groupKey);
+                Set<String> interEvs = intermediateEvsBySignature.getOrDefault(groupKey, Set.of());
+                Set<String> interSamples = intermediateSamplesBySignature.getOrDefault(groupKey, Set.of());
+                boolean interTruncated = intermediateEvTruncatedBySignature.getOrDefault(groupKey, false);
 
                 ParsedThread sample = threadSeries.get(0).get(0);
                 String safePoolPattern = Redactor.redact(normalizePoolName(sample.name()), redact);
@@ -228,6 +289,13 @@ public final class ThreadPoolAnalyzer {
                 details.put("identity_provenance", identityProvenance);
                 details.put("same_jvm_provenance_certain", explicitIdentity);
                 details.put("evidence_scope", "top_5_frames_and_states_across_all_" + dumps.size() + "_samples");
+                if (!interEvs.isEmpty()) {
+                    details.put("intermediate_change_samples", new ArrayList<>(interSamples));
+                    details.put("intermediate_change_evidence_ids", new ArrayList<>(interEvs));
+                }
+                if (interTruncated) {
+                    details.put("intermediate_evidence_truncated", true);
+                }
                 details.put("top_frames", safeFrames);
 
                 String summaryText = idle
@@ -249,7 +317,11 @@ public final class ThreadPoolAnalyzer {
 
                 if (!idle) {
                     nonIdleGroupCount++;
-                    nonIdleEvidenceIds.addAll(evIds);
+                    for (String eid : evIds) {
+                        if (!nonIdleEvidenceIds.contains(eid)) {
+                            nonIdleEvidenceIds.add(eid);
+                        }
+                    }
                 }
             }
 
