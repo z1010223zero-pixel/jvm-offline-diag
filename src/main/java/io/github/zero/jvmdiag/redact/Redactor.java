@@ -2,17 +2,38 @@ package io.github.zero.jvmdiag.redact;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Deterministic redactor for all exported diagnostic fields (DOT-005 / Issue #1).
- * Masks URLs, userinfo connection strings, emails, IPv4/IPv6 (full and compressed),
+ *
+ * <p>Masks URLs, userinfo connection strings, emails, IPv4/IPv6 (full and compressed),
  * Unix/Windows paths, PEM blocks (full or truncated), quoted/escaped-quoted structured
- * secret key-values (JSON/YAML/logfmt), composite authentication headers (Bearer, Basic,
- * Digest, OAuth, AWS4-HMAC-SHA256, ApiKey, Token, multi-value Cookie/Set-Cookie,
- * X-Api-Key/X-Auth-Token), unquoted compound secret key-values (including escaped quotes),
- * query-string secrets, and common token prefixes while preserving Java class/method names,
- * timestamps, line numbers, lock IDs (0x...), and tid/nid identifiers.
+ * secret key-values (JSON/YAML/logfmt), composite authentication and cookie headers
+ * (Bearer, Basic, Digest, OAuth, AWS4-HMAC-SHA256, ApiKey, Token, Cookie/Set-Cookie,
+ * X-Api-Key/X-Auth-Token), unquoted compound secret key-values, query-string secrets,
+ * and common token prefixes while preserving Java class/method names, timestamps,
+ * line numbers, lock IDs (0x...), tid/nid identifiers, and adjacent normal log context.
+ *
+ * <p><b>Composite Header Finite Grammar &amp; Fail-Closed Contract</b>:
+ * <ul>
+ *   <li><b>Cookie / Set-Cookie</b>: parses {@code ;}-separated members using RFC 6265 / RFC 9110
+ *       token names ({@code [!#$%&*+\-.^_`~0-9A-Za-z]+}, intentionally excluding {@code '} and
+ *       {@code |} as structural log delimiters), {@code Expires=<HTTP-date>}, known valueless
+ *       attributes ({@code HttpOnly}, {@code Secure}, {@code Partitioned}), and escaped-quoted,
+ *       double-quoted, single-quoted, empty, or unquoted values.</li>
+ *   <li><b>Digest / OAuth / AWS4-HMAC-SHA256</b>: parses {@code ,}-separated (or {@code ;}-separated)
+ *       RFC 9110 {@code token=value} parameters (including RFC 5987 {@code *} parameter names and
+ *       {@code SignedHeaders=a;b} values).</li>
+ *   <li><b>Conservative fail-closed boundary</b>: when a composite header contains an unclosed
+ *       quote, malformed trailing text after a quote, or an unrecognized/malformed member after a
+ *       separator, the scanner never partially redacts; it conservatively consumes to the nearest
+ *       safe structural boundary ({@code \r}, {@code \n}, {@code |}, {@code ]}, {@code )},
+ *       {@code }} or EOF) while preserving adjacent normal context beyond that boundary.</li>
+ * </ul>
  */
 public final class Redactor {
 
@@ -67,25 +88,18 @@ public final class Redactor {
                     + "(?:(?:Bearer|Basic|Digest|OAuth|ApiKey|Api-Key|Token|AWS4-HMAC-SHA256)\\s+)?"
                     + "(?:" + REDACTED_PLACEHOLDER + "|[^\\s,;\"'\\\\\\]\\)&\\}]+)");
 
-    // Composite multi-parameter auth headers (Cookie / Set-Cookie / Digest / OAuth / AWS4-HMAC-SHA256).
-    // Supports RFC 6265 quoted, single-quoted, escaped-quoted, and unquoted cookie members plus attributes
-    // while stopping cleanly before adjacent non-cookie content (whitespace, '|', closing quotes/brackets).
-    private static final String COOKIE_QUOTED_OR_PLAIN_VAL =
-            "(?:\\\\\"(?:\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\\|\\\\\\\\[^\"\\r\\n]|[^\"\\\\\\r\\n])*\\\\\""
-                    + "|\"(?:\\\\.|[^\"\\\\\\r\\n])*\""
-                    + "|'(?:\\\\.|[^'\\\\\\r\\n])*'"
-                    + "|[^;\\s\\r\\n\\]\\)\\}\"'|]+)";
+    // Composite header introducers for deterministic finite-grammar scanning with fail-closed fallback.
+    private static final Pattern COOKIE_HEADER_INTRO = Pattern.compile(
+            "(?i)\\b(Set-Cookie|Cookie)([ \\t]*[=:][ \\t]*)");
 
-    private static final String COOKIE_MEMBER =
-            "(?:Expires\\s*=\\s*[^;\\r\\n\\]\\)\\}\"|]+"
-                    + "|[A-Za-z0-9_.-]+\\s*=\\s*(?:" + COOKIE_QUOTED_OR_PLAIN_VAL + ")?"
-                    + "|(?:HttpOnly|Secure|Partitioned)\\b)";
+    private static final Pattern COMPOSITE_AUTH_INTRO = Pattern.compile(
+            "(?i)\\b(Digest|OAuth|AWS4-HMAC-SHA256)([ \\t]+)");
 
-    private static final Pattern COMPOSITE_COOKIE_HEADER = Pattern.compile(
-            "(?i)\\b(Set-Cookie|Cookie)\\s*([=:])\\s*(?:" + COOKIE_MEMBER + "|[^;\\s\\r\\n\\]\\)\\}\"'|]+)(?:\\s*;\\s*" + COOKIE_MEMBER + ")*");
+    private static final Pattern PLACEHOLDER_PREFIX = Pattern.compile(
+            "^\\[REDACTED_[A-Z_]+\\]");
 
-    private static final Pattern COMPOSITE_AUTH_HEADER = Pattern.compile(
-            "(?i)\\b(Digest|OAuth|AWS4-HMAC-SHA256)\\s+(?:[A-Za-z0-9_.-]+\\s*=\\s*(?:\\\\\"(?:\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\\|\\\\\\\\[^\"]|[^\"\\\\])*\\\\\"|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|" + REDACTED_PLACEHOLDER + "|[^\\s,\\]\\)\\}]+)(?:\\s*[,;]\\s*)?)+");
+    private static final Set<String> KNOWN_COOKIE_FLAGS = Set.of(
+            "httponly", "secure", "partitioned");
 
     private static final Pattern AUTH_SCHEME_VALUE = Pattern.compile(
             "(?i)\\b(Bearer|ApiKey|Api-Key|AWS4-HMAC-SHA256)\\s+(?:" + REDACTED_PLACEHOLDER + "|\\\\\"(?:\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\\|\\\\\\\\[^\"]|[^\"\\\\])*\\\\\"|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;\"'\\\\\\]\\)\\}]+)"
@@ -95,7 +109,7 @@ public final class Redactor {
     private static final Pattern SECRET_KV = Pattern.compile(
             "(?i)\\b([A-Za-z0-9_.-]*" + SECRET_KEY_KEYWORDS + "[A-Za-z0-9_.-]*)\\s*([=:])\\s*"
                     + "(?:(?:Bearer|Basic|Digest|OAuth|ApiKey|Api-Key|Token|AWS4-HMAC-SHA256)\\s+)?"
-                    + "(?:" + REDACTED_PLACEHOLDER + "|\\\\\"(?:\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\\|\\\\\\\\[^\"]|[^\"\\\\])*\\\\\"|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;\"'\\\\\\]\\)&\\}]+)");
+                    + "(?:" + REDACTED_PLACEHOLDER + "|\\\\\"(?:\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\\|\\\\\\\\[^\"\\r\\n]|[^\"\\\\\\r\\n])*\\\\\"|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"|'(?:\\\\.|[^'\\\\\\r\\n])*'|[^\\s,;\"'\\\\\\]\\)&\\}]+)");
 
     private static final Pattern JWT_PATTERN = Pattern.compile(
             "\\beyJ[A-Za-z0-9_-]{6,}\\.eyJ[A-Za-z0-9_-]{6,}\\.[A-Za-z0-9_-]{6,}\\b");
@@ -125,8 +139,8 @@ public final class Redactor {
         out = DOUBLE_QUOTED_SECRET_KV.matcher(out).replaceAll("$1\"[REDACTED_SECRET]\"");
         out = SINGLE_QUOTED_SECRET_KV.matcher(out).replaceAll("$1'[REDACTED_SECRET]'");
         out = QUOTED_KEY_UNQUOTED_VAL_SECRET_KV.matcher(out).replaceAll("$1[REDACTED_SECRET]");
-        out = COMPOSITE_COOKIE_HEADER.matcher(out).replaceAll("$1$2[REDACTED_SECRET]");
-        out = COMPOSITE_AUTH_HEADER.matcher(out).replaceAll("$1 [REDACTED_SECRET]");
+        out = redactCompositeCookieHeaders(out);
+        out = redactCompositeAuthHeaders(out);
         // 2. Full URLs and userinfo URIs before unquoted SECRET_KV so query-string secrets do not split URLs.
         out = URL_PATTERN.matcher(out).replaceAll("[REDACTED_URL]");
         out = USERINFO_URI.matcher(out).replaceAll("//[REDACTED_URL]");
@@ -160,5 +174,440 @@ public final class Redactor {
             out.add(redact(item, true));
         }
         return out;
+    }
+
+    /**
+     * Deterministic scanner for Cookie / Set-Cookie composite headers.
+     * Parses RFC 6265 / RFC 9110 legal members cleanly while falling back conservatively
+     * to the nearest safe structural boundary when a composite header cannot be fully parsed.
+     */
+    private static String redactCompositeCookieHeaders(String input) {
+        Matcher m = COOKIE_HEADER_INTRO.matcher(input);
+        if (!m.find()) {
+            return input;
+        }
+        StringBuilder sb = new StringBuilder(input.length());
+        int cursor = 0;
+        int searchPos = 0;
+        while (m.find(searchPos)) {
+            int matchStart = m.start();
+            int valStart = m.end();
+            if (valStart >= input.length() || isSafeBoundary(input.charAt(valStart))) {
+                searchPos = valStart;
+                continue;
+            }
+            int valEnd = scanCookieValue(input, valStart);
+            if (valEnd <= valStart) {
+                searchPos = valStart;
+                continue;
+            }
+            sb.append(input, cursor, matchStart);
+            sb.append(m.group(1)).append(m.group(2).trim()).append("[REDACTED_SECRET]");
+            cursor = valEnd;
+            searchPos = valEnd;
+        }
+        if (cursor == 0) {
+            return input;
+        }
+        sb.append(input, cursor, input.length());
+        return sb.toString();
+    }
+
+    private static int scanCookieValue(String s, int start) {
+        int n = s.length();
+        int p = start;
+        // Already-redacted placeholder is preserved cleanly without fail-closed over-consumption.
+        int placeholderEnd = matchPlaceholder(s, p);
+        if (placeholderEnd > p) {
+            int afterWs = skipHorizontalWs(s, placeholderEnd);
+            if (afterWs >= n || s.charAt(afterWs) != ';') {
+                return placeholderEnd;
+            }
+            p = afterWs + 1;
+            p = skipHorizontalWs(s, p);
+        }
+
+        int lastValidEnd = start;
+        boolean parsedAny = (placeholderEnd > start);
+        while (p < n) {
+            int memberEnd = parseCookieMember(s, p);
+            if (memberEnd < 0) {
+                // Malformed or unparseable member (e.g., unclosed quote, illegal name, unknown bare token after ';'):
+                // conservatively redact to the nearest safe structural boundary rather than partially redacting.
+                return scanFailClosedBoundary(s, p);
+            }
+            lastValidEnd = memberEnd;
+            parsedAny = true;
+            int afterWs = skipHorizontalWs(s, memberEnd);
+            if (afterWs < n && s.charAt(afterWs) == ';') {
+                p = skipHorizontalWs(s, afterWs + 1);
+                if (p >= n || isSafeBoundary(s.charAt(p))) {
+                    // Trailing semicolon right before a clean structural boundary.
+                    return afterWs + 1;
+                }
+                continue;
+            }
+            // Clean boundary: next token is adjacent normal content (e.g. "health=nominal", "| ...", "]", EOL).
+            return lastValidEnd;
+        }
+        return parsedAny ? lastValidEnd : start;
+    }
+
+    /**
+     * Parses one legal Cookie / Set-Cookie member at {@code pos}.
+     * Returns end index on valid member, or {@code -1} if malformed (triggering conservative fail-closed).
+     */
+    private static int parseCookieMember(String s, int pos) {
+        int n = s.length();
+        if (pos >= n || isSafeBoundary(s.charAt(pos))) {
+            return -1;
+        }
+        int nameEnd = pos;
+        while (nameEnd < n && isRfcTokenChar(s.charAt(nameEnd))) {
+            nameEnd++;
+        }
+        if (nameEnd == pos) {
+            return -1;
+        }
+        String name = s.substring(pos, nameEnd);
+        int afterNameWs = skipHorizontalWs(s, nameEnd);
+
+        // Known valueless Set-Cookie attributes (HttpOnly, Secure, Partitioned).
+        if (afterNameWs >= n || s.charAt(afterNameWs) != '=') {
+            if (KNOWN_COOKIE_FLAGS.contains(name.toLowerCase(Locale.ROOT))) {
+                if (afterNameWs >= n || isCookieValueTerminator(s.charAt(afterNameWs))) {
+                    return nameEnd;
+                }
+            }
+            return -1;
+        }
+
+        int valStart = skipHorizontalWs(s, afterNameWs + 1);
+        // Special-case Expires=<HTTP-date> which legitimately contains spaces and commas.
+        if (name.equalsIgnoreCase("Expires")) {
+            int p = valStart;
+            while (p < n) {
+                char c = s.charAt(p);
+                if (c == ';' || c == '"' || isSafeBoundary(c)) {
+                    break;
+                }
+                p++;
+            }
+            int trimmed = trimTrailingHorizontalWs(s, valStart, p);
+            return trimmed > valStart ? trimmed : -1;
+        }
+
+        // Empty value before ';' or clean boundary (e.g. "a=; b=2").
+        if (valStart >= n || s.charAt(valStart) == ';' || isSafeBoundary(s.charAt(valStart))) {
+            return valStart;
+        }
+
+        // Quoted, escaped-quoted, or single-quoted cookie value.
+        int quotedEnd = parseQuotedValue(s, valStart);
+        if (quotedEnd == -2) {
+            // Quote started but was unclosed or malformed.
+            return -1;
+        }
+        if (quotedEnd > valStart) {
+            // Must be followed by a valid delimiter (whitespace, ';', safe boundary, or EOF).
+            if (quotedEnd < n && !isCookieValueTerminator(s.charAt(quotedEnd))) {
+                return -1;
+            }
+            return quotedEnd;
+        }
+
+        // Unquoted cookie value: non-whitespace, non-delimiter, non-quote run.
+        int p = valStart;
+        while (p < n) {
+            char c = s.charAt(p);
+            if (c == ';' || c == '"' || c == '\'' || isHorizontalWs(c) || isSafeBoundary(c)) {
+                break;
+            }
+            p++;
+        }
+        // If unquoted value immediately ran into a quote (e.g. foo=bar"baz), treat as malformed -> fail-closed.
+        if (p < n && (s.charAt(p) == '"' || s.charAt(p) == '\'')) {
+            return -1;
+        }
+        return p > valStart ? p : -1;
+    }
+
+    /**
+     * Deterministic scanner for composite multi-parameter auth headers (Digest, OAuth, AWS4-HMAC-SHA256).
+     * Parses RFC 9110 / RFC 5987 {@code token=value} parameters cleanly while falling back conservatively
+     * to the nearest safe structural boundary when malformed or unclosed.
+     */
+    private static String redactCompositeAuthHeaders(String input) {
+        Matcher m = COMPOSITE_AUTH_INTRO.matcher(input);
+        if (!m.find()) {
+            return input;
+        }
+        StringBuilder sb = new StringBuilder(input.length());
+        int cursor = 0;
+        int searchPos = 0;
+        while (m.find(searchPos)) {
+            int matchStart = m.start();
+            int valStart = m.end();
+            if (valStart >= input.length() || isSafeBoundary(input.charAt(valStart))) {
+                searchPos = valStart;
+                continue;
+            }
+            String scheme = m.group(1);
+            if (!looksLikeCompositeAuthStart(input, valStart, scheme)) {
+                searchPos = valStart;
+                continue;
+            }
+            int valEnd = scanCompositeAuthParams(input, valStart);
+            if (valEnd <= valStart) {
+                searchPos = valStart;
+                continue;
+            }
+            sb.append(input, cursor, matchStart);
+            sb.append(scheme).append(" [REDACTED_SECRET]");
+            cursor = valEnd;
+            searchPos = valEnd;
+        }
+        if (cursor == 0) {
+            return input;
+        }
+        sb.append(input, cursor, input.length());
+        return sb.toString();
+    }
+
+    private static boolean looksLikeCompositeAuthStart(String s, int pos, String scheme) {
+        int n = s.length();
+        if (pos >= n || isSafeBoundary(s.charAt(pos))) {
+            return false;
+        }
+        // Avoid matching prose like "Digest calculation failed" or "OAuth flow started":
+        // require first token to be "<rfcToken>=" (or a quote/placeholder for AWS4).
+        int p = pos;
+        while (p < n && isRfcTokenChar(s.charAt(p))) {
+            p++;
+        }
+        if (p > pos) {
+            int afterWs = skipHorizontalWs(s, p);
+            if (afterWs < n && s.charAt(afterWs) == '=') {
+                return true;
+            }
+        }
+        return scheme.equalsIgnoreCase("AWS4-HMAC-SHA256");
+    }
+
+    private static int scanCompositeAuthParams(String s, int start) {
+        int n = s.length();
+        int p = start;
+        int lastValidEnd = start;
+        boolean parsedAny = false;
+        while (p < n) {
+            int paramEnd = parseAuthParam(s, p);
+            if (paramEnd < 0) {
+                return scanFailClosedBoundary(s, p);
+            }
+            lastValidEnd = paramEnd;
+            parsedAny = true;
+            int afterWs = skipHorizontalWs(s, paramEnd);
+            if (afterWs < n && s.charAt(afterWs) == ',') {
+                p = skipHorizontalWs(s, afterWs + 1);
+                if (p >= n || isSafeBoundary(s.charAt(p))) {
+                    return afterWs + 1;
+                }
+                continue;
+            }
+            if (afterWs < n && s.charAt(afterWs) == ';') {
+                int nextPos = skipHorizontalWs(s, afterWs + 1);
+                if (looksLikeKeyEquals(s, nextPos)) {
+                    p = nextPos;
+                    continue;
+                }
+            }
+            return lastValidEnd;
+        }
+        return parsedAny ? lastValidEnd : start;
+    }
+
+    private static int parseAuthParam(String s, int pos) {
+        int n = s.length();
+        if (pos >= n || isSafeBoundary(s.charAt(pos))) {
+            return -1;
+        }
+        int nameEnd = pos;
+        while (nameEnd < n && isRfcTokenChar(s.charAt(nameEnd))) {
+            nameEnd++;
+        }
+        if (nameEnd == pos) {
+            return -1;
+        }
+        int afterNameWs = skipHorizontalWs(s, nameEnd);
+        if (afterNameWs >= n || s.charAt(afterNameWs) != '=') {
+            return -1;
+        }
+        int valStart = skipHorizontalWs(s, afterNameWs + 1);
+        if (valStart >= n || isSafeBoundary(s.charAt(valStart))) {
+            return -1;
+        }
+        int placeholderEnd = matchPlaceholder(s, valStart);
+        if (placeholderEnd > valStart) {
+            return placeholderEnd;
+        }
+        int quotedEnd = parseQuotedValue(s, valStart);
+        if (quotedEnd == -2) {
+            return -1;
+        }
+        if (quotedEnd > valStart) {
+            if (quotedEnd < n && !isAuthValueTerminator(s.charAt(quotedEnd))) {
+                return -1;
+            }
+            return quotedEnd;
+        }
+        int p = valStart;
+        while (p < n) {
+            char c = s.charAt(p);
+            if (c == ',' || c == '"' || c == '\'' || isHorizontalWs(c) || isSafeBoundary(c)) {
+                break;
+            }
+            p++;
+        }
+        if (p < n && (s.charAt(p) == '"' || s.charAt(p) == '\'')) {
+            return -1;
+        }
+        return p > valStart ? p : -1;
+    }
+
+    private static boolean looksLikeKeyEquals(String s, int pos) {
+        int n = s.length();
+        int p = pos;
+        while (p < n && isRfcTokenChar(s.charAt(p))) {
+            p++;
+        }
+        if (p == pos) {
+            return false;
+        }
+        int afterWs = skipHorizontalWs(s, p);
+        return afterWs < n && s.charAt(afterWs) == '=';
+    }
+
+    /**
+     * Parses an escaped double-quoted ({@code \"...\"}), double-quoted ({@code "..."}),
+     * or single-quoted ({@code '...'}) value on a single line.
+     * Returns {@code -1} if {@code pos} does not start with a quote, {@code -2} if a quote
+     * was opened but never closed before EOL/EOF, or end index (exclusive) on valid close.
+     */
+    private static int parseQuotedValue(String s, int pos) {
+        int n = s.length();
+        if (pos >= n) {
+            return -1;
+        }
+        // Escaped double-quoted: \"...\"
+        if (s.charAt(pos) == '\\' && pos + 1 < n && s.charAt(pos + 1) == '"') {
+            int p = pos + 2;
+            while (p < n) {
+                char c = s.charAt(p);
+                if (c == '\r' || c == '\n') {
+                    return -2;
+                }
+                if (c == '\\') {
+                    if (p + 1 < n && s.charAt(p + 1) == '"') {
+                        return p + 2;
+                    }
+                    if (p + 2 < n && s.charAt(p + 1) == '\\' && s.charAt(p + 2) == '"') {
+                        p += 3;
+                        continue;
+                    }
+                    if (p + 1 < n) {
+                        p += 2;
+                        continue;
+                    }
+                    return -2;
+                }
+                if (c == '"') {
+                    // Unescaped quote inside escaped-quoted literal -> malformed.
+                    return -2;
+                }
+                p++;
+            }
+            return -2;
+        }
+        char quote = s.charAt(pos);
+        if (quote != '"' && quote != '\'') {
+            return -1;
+        }
+        int p = pos + 1;
+        while (p < n) {
+            char c = s.charAt(p);
+            if (c == '\r' || c == '\n') {
+                return -2;
+            }
+            if (c == '\\') {
+                if (p + 1 < n && s.charAt(p + 1) != '\r' && s.charAt(p + 1) != '\n') {
+                    p += 2;
+                    continue;
+                }
+                return -2;
+            }
+            if (c == quote) {
+                return p + 1;
+            }
+            p++;
+        }
+        return -2;
+    }
+
+    private static int scanFailClosedBoundary(String s, int pos) {
+        int n = s.length();
+        int p = pos;
+        while (p < n && !isSafeBoundary(s.charAt(p))) {
+            p++;
+        }
+        return trimTrailingHorizontalWs(s, pos, p);
+    }
+
+    private static int matchPlaceholder(String s, int pos) {
+        if (pos >= s.length() || s.charAt(pos) != '[') {
+            return -1;
+        }
+        Matcher m = PLACEHOLDER_PREFIX.matcher(s.substring(pos));
+        return m.find() ? pos + m.end() : -1;
+    }
+
+    private static boolean isRfcTokenChar(char c) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            return true;
+        }
+        // RFC 9110 tchar subset (intentionally excludes '\'' and '|' which serve as log delimiters).
+        return c == '!' || c == '#' || c == '$' || c == '%' || c == '&'
+                || c == '*' || c == '+' || c == '-' || c == '.' || c == '^'
+                || c == '_' || c == '`' || c == '~';
+    }
+
+    private static boolean isSafeBoundary(char c) {
+        return c == '\r' || c == '\n' || c == '|' || c == ']' || c == ')' || c == '}';
+    }
+
+    private static boolean isHorizontalWs(char c) {
+        return c == ' ' || c == '\t';
+    }
+
+    private static boolean isCookieValueTerminator(char c) {
+        return c == ';' || isHorizontalWs(c) || isSafeBoundary(c);
+    }
+
+    private static boolean isAuthValueTerminator(char c) {
+        return c == ',' || c == ';' || isHorizontalWs(c) || isSafeBoundary(c);
+    }
+
+    private static int skipHorizontalWs(String s, int pos) {
+        int n = s.length();
+        while (pos < n && isHorizontalWs(s.charAt(pos))) {
+            pos++;
+        }
+        return pos;
+    }
+
+    private static int trimTrailingHorizontalWs(String s, int start, int end) {
+        while (end > start && isHorizontalWs(s.charAt(end - 1))) {
+            end--;
+        }
+        return end;
     }
 }

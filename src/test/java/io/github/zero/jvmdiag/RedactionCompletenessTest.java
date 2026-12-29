@@ -536,4 +536,139 @@ class RedactionCompletenessTest {
         assertTrue(redactedCompact.contains("health=nominal"), "Adjacent header content must survive in compact output");
         assertTrue(redactedCompact.contains("adjStatus=ok"), "Adjacent header content must survive in compact output");
     }
+
+    @Test
+    void compositeHeaderFiniteGrammarAndFailClosedPreservingAdjacentContext(@TempDir Path tmp) throws Exception {
+        // Header carries both legal RFC 6265/9110 member names and fail-closed malformed composite headers
+        // so both full and compact (BUDGET_EXCEEDED) CLI outputs can verify positive arrival and zero leakage.
+        String headerPayload =
+                "Full thread dump OpenJDK 64-Bit Server VM (17.0.21) "
+                        + "Cookie: $Version=1; __Host-a+b=\"SYNRFC_Q1\"; x%20y=SYNRFC_U1; a~b=SYNRFC_U2; k!#&*^=SYNRFC_U3 rfcAdj=ok | "
+                        + "Cookie: a=SYNFB_C1; b=\"SYNFB_UNCLOSED; c=SYNFB_TAIL1 | keepPipe1=ok | "
+                        + "Digest calculation failed | OAuth flow started";
+
+        String dump = "2026-12-29 14:00:00\n"
+                + headerPayload + "\n\n"
+                + "\"worker-fc-1 Set-Cookie: sid=SYNFB_SC1; @bad_member; token=SYNFB_TAIL2 | keepPipe2=ok\" "
+                + "#41 prio=5 tid=0x00007f3000000001 nid=0x401 waiting for monitor entry\n"
+                + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
+                + "\tat com.example.web.AuthFilter.doFilter(AuthFilter.java:104)\n"
+                + "\t- waiting to lock <0x000000070000dd01> (a java.lang.Object)\n"
+                + "\t- locked <0x000000070000dd02> (a java.lang.Object)\n\n"
+                + "\"worker-fc-2 Cookie: a=SYNFB_FL1; UnknownAttr; secret=SYNFB_TAIL3 | keepPipe3=ok\" "
+                + "#42 prio=5 tid=0x00007f3000000002 nid=0x402 waiting for monitor entry\n"
+                + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
+                + "\tat com.example.web.AuthFilter.doFilter(AuthFilter.java:104)\n"
+                + "\t- waiting to lock <0x000000070000dd02> (a java.lang.Object)\n"
+                + "\t- locked <0x000000070000dd01> (a java.lang.Object)\n\n"
+                + "Found one Java-level deadlock:\n"
+                + "=============================\n"
+                + "\"worker-fc-1 Set-Cookie: sid=SYNFB_SC1; @bad_member; token=SYNFB_TAIL2 | keepPipe2=ok\":\n"
+                + "  waiting to lock monitor 0x00007f000011 (object 0x000000070000dd01, a java.lang.Object),\n"
+                + "  which is held by \"worker-fc-2 Cookie: a=SYNFB_FL1; UnknownAttr; secret=SYNFB_TAIL3 | keepPipe3=ok\"\n"
+                + "  Cookie: session=\"SYNRFC_SEMI; inner=SYNRFC_INNER\"; next=SYNRFC_NEXT | keepSemi=ok\n"
+                + "  Digest username*=\"SYNRFC_DIG1\", realm=\"api\", response=\"SYNRFC_DIG2\" | keepDigRfc=ok\n"
+                + "  Digest username=\"SYNFB_D1\", nonce=\"SYNFB_D_UNCLOSED, response=\"SYNFB_D2\" | keepPipe4=ok\n"
+                + "  OAuth oauth_token=\"SYNFB_O1\", @@broken, oauth_signature=\"SYNFB_O2\" | keepPipe5=ok\n"
+                + "\"worker-fc-2 Cookie: a=SYNFB_FL1; UnknownAttr; secret=SYNFB_TAIL3 | keepPipe3=ok\":\n"
+                + "  waiting to lock monitor 0x00007f000012 (object 0x000000070000dd02, a java.lang.Object),\n"
+                + "  which is held by \"worker-fc-1 Set-Cookie: sid=SYNFB_SC1; @bad_member; token=SYNFB_TAIL2 | keepPipe2=ok\"\n\n"
+                + "Found 1 deadlock.\n";
+
+        Path dumpFile = tmp.resolve("composite_failclosed_dump.txt");
+        Files.writeString(dumpFile, dump, StandardCharsets.UTF_8);
+
+        List<String> allMarkers = List.of(
+                "SYNRFC_Q1", "SYNRFC_U1", "SYNRFC_U2", "SYNRFC_U3",
+                "SYNFB_C1", "SYNFB_UNCLOSED", "SYNFB_TAIL1",
+                "SYNFB_SC1", "SYNFB_TAIL2",
+                "SYNFB_FL1", "SYNFB_TAIL3",
+                "SYNRFC_SEMI", "SYNRFC_INNER", "SYNRFC_NEXT",
+                "SYNRFC_DIG1", "SYNRFC_DIG2",
+                "SYNFB_D1", "SYNFB_D_UNCLOSED", "SYNFB_D2",
+                "SYNFB_O1", "SYNFB_O2"
+        );
+        List<String> headerMarkers = List.of(
+                "SYNRFC_Q1", "SYNRFC_U1", "SYNRFC_U2", "SYNRFC_U3",
+                "SYNFB_C1", "SYNFB_UNCLOSED", "SYNFB_TAIL1"
+        );
+
+        // 1. Positive arrival control: full CLI output with --no-redact
+        java.io.ByteArrayOutputStream unredOut = new java.io.ByteArrayOutputStream();
+        java.io.ByteArrayOutputStream errOut = new java.io.ByteArrayOutputStream();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "--no-redact", dumpFile.toString()},
+                new java.io.PrintStream(unredOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String unredactedFull = unredOut.toString(StandardCharsets.UTF_8);
+        for (String marker : allMarkers) {
+            assertTrue(unredactedFull.contains(marker),
+                    "Positive arrival control failed in full CLI output for marker: " + marker);
+        }
+
+        // 2. Redacted full CLI output: zero leakage, adjacent context & normal prose preserved
+        java.io.ByteArrayOutputStream redOut = new java.io.ByteArrayOutputStream();
+        errOut.reset();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", dumpFile.toString()},
+                new java.io.PrintStream(redOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String redactedFull = redOut.toString(StandardCharsets.UTF_8);
+        JstackReport fullReport = mapper.readValue(redactedFull, JstackReport.class);
+        assertTrue(fullReport.redacted());
+        assertFalse(fullReport.budgetExceeded());
+        assertTrue(validator.validate(fullReport, 12_288).isEmpty());
+        for (String marker : allMarkers) {
+            assertFalse(redactedFull.contains(marker),
+                    "Redacted full CLI output leaked composite/fail-closed marker: " + marker);
+        }
+        assertFalse(redactedFull.contains("[REDACTED_SECRET]]"), "Dangling ']' in full output");
+        assertTrue(redactedFull.contains("rfcAdj=ok"), "Adjacent header context 'rfcAdj=ok' must be preserved");
+        assertTrue(redactedFull.contains("keepPipe1=ok"), "Context after fail-closed pipe boundary must be preserved");
+        assertTrue(redactedFull.contains("keepPipe2=ok"), "Thread context after fail-closed pipe boundary must be preserved");
+        assertTrue(redactedFull.contains("keepPipe3=ok"), "Thread context after unknown-flag fail-closed must be preserved");
+        assertTrue(redactedFull.contains("keepSemi=ok"), "Context after quoted semicolon cookie must be preserved");
+        assertTrue(redactedFull.contains("keepDigRfc=ok"), "Context after RFC 5987 Digest param must be preserved");
+        assertTrue(redactedFull.contains("keepPipe4=ok"), "Context after broken Digest fail-closed must be preserved");
+        assertTrue(redactedFull.contains("keepPipe5=ok"), "Context after broken OAuth fail-closed must be preserved");
+        assertTrue(redactedFull.contains("Digest calculation failed"), "Normal prose containing 'Digest' must be preserved");
+        assertTrue(redactedFull.contains("OAuth flow started"), "Normal prose containing 'OAuth' must be preserved");
+        assertTrue(redactedFull.contains("AuthFilter.java:104"), "Legitimate Java stack frame must be preserved");
+
+        // 3. Compact BUDGET_EXCEEDED CLI bidirectional control
+        java.io.ByteArrayOutputStream compactUnredOut = new java.io.ByteArrayOutputStream();
+        errOut.reset();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "--no-redact", "--max-bytes", "1600", dumpFile.toString()},
+                new java.io.PrintStream(compactUnredOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String unredactedCompact = compactUnredOut.toString(StandardCharsets.UTF_8);
+        for (String marker : headerMarkers) {
+            assertTrue(unredactedCompact.contains(marker),
+                    "Positive arrival control failed in compact CLI output for header marker: " + marker);
+        }
+
+        java.io.ByteArrayOutputStream compactRedOut = new java.io.ByteArrayOutputStream();
+        errOut.reset();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "--max-bytes", "1600", dumpFile.toString()},
+                new java.io.PrintStream(compactRedOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String redactedCompact = compactRedOut.toString(StandardCharsets.UTF_8);
+        JstackReport compactReport = mapper.readValue(redactedCompact, JstackReport.class);
+        assertTrue(compactReport.budgetExceeded());
+        assertTrue(validator.validate(compactReport, 1600).isEmpty());
+        for (String marker : allMarkers) {
+            assertFalse(redactedCompact.contains(marker),
+                    "Redacted compact CLI output leaked composite/fail-closed marker: " + marker);
+        }
+        assertTrue(redactedCompact.contains("rfcAdj=ok"), "Adjacent header context must survive in compact output");
+        assertTrue(redactedCompact.contains("keepPipe1=ok"), "Fail-closed pipe-separated context must survive in compact output");
+        assertTrue(redactedCompact.contains("Digest calculation failed"), "Normal prose must survive in compact output");
+        assertTrue(redactedCompact.contains("OAuth flow started"), "Normal prose must survive in compact output");
+    }
 }
