@@ -249,3 +249,10 @@ JDK21 冒烟门槛实质推进；全量真值和 live Skill 未通过，Phase 2/
 - **Agent v2回执验证器 · PARTIAL（新增结构预检）**：verify_agent_e2e_receipt.py:73–119,177–220,231–250 核对固定Skill/输入哈希、回执元数据、CLI退出状态及stdout摘要/Schema、列出的引用ID/范围；401–437合成正负控通过。AGENT_E2E_PROTOCOL.md明确旧live结果仍AUTHOR-RUN / PARTIAL，本轮没有新的外部Agent真实回执。
 - **DOT-013 · P2 · OPEN（机械回执不是独立运行及语义证明）**：verify_agent_e2e_receipt.py:157–159,183–209,424 的trace非空和自报布尔不足以验证真实工具事件及顺序；166–181,217–220未把报告输入及制品与外部固定哈希绑定，Compat Neg:171–175提前跳过样本核对。231–250,276–301核查列出的引用与有限关键词，不能证明结论逐条对应真实fact/signal/refusal或相反结论不存在。建议固定当前制品/运行环境/真实会话工具事件及其CLI stdout/stderr/退出码、原始输入与报告inputs摘要一致、兼容负例单独固定；增加事件顺序互换、合法但不同输入报告、错配因果证据等否定控制。有限关键词检查保留为预检，语义对照须独立逐条判读，不能宣称已自动证明所有诊断含义。无已观测真实Agent误判；此为验收工具边界，并非旧CLI缺陷回归。
 - #1–7均CLOSED，DOT001–012限定VERIFIED；真实Agent仍AUTHOR-RUN / PARTIAL，Phase2及发布待独立终验。本轮仅维护独立审计文档，不新建Issue。
+
+## 审核记录 021 · 2026-12-29 18:10（UTC+8）
+
+审核对象：[main@8aa7d33](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/8aa7d33dd761a49cccd01373f6bc6754a33905a2)，完整 SHA `8aa7d33dd761a49cccd01373f6bc6754a33905a2`；独立模型 GPT-6.2 Astra Ultra。相对上轮向前2、落后0，3文件；基础保护和审计链一致。[精确 CI 52496772465/JDK17 job162408285731](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52496772465/job/162408285731) 与 [JDK21 job162408286198](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52496772465/job/162408286198) 各53/53、零失败/跳过、脱敏6/6、9/12输入、12/12和18/18变异、固定TDA通过；artifact18135120640 15012B sha256:0a3c5ad890a3ebab9f3912f257beb3df08760740f93cd693fe937c3309942c5e（日志，未解包）。JDK17 CI回执验证器合成1正+13负通过，未运行新脚本。
+
+- **DOT-013 · P2 · PARTIAL**：verify_agent_e2e_receipt.py:302–359 从递增trace及CLI摘要校验顺序，204–210,254–265 绑定六组冻结输入哈希/大小，415–470 增加有限因果证据含双循环；634–675 增加4个事件顺序、合法错输入报告、错因果引用和不相关读取反例。明确只作结构预检、不替代独立语义验证，认可上述修复。原门槛仍有有限客观缺口：108–117 制品摘要仅格式校验，363–388 Compat预期摘要由同一回执自报且仅输入文字出现文件名；337–356 顺序锚未与实际成功且匹配stdout的同一事件绑定。补独立制品及兼容负例摘要、绑定成功调用与真实读取事件、对自洽错摘要、重试顺序和仅提及未读的合成负控；不扩展为通用语义裁判。430–451有限关键词宜人工复核或补合格否定正控，避免把正确拒判当错误。以上源码推演，未观察真实Agent验收误判。
+- #1–7均CLOSED、DOT001–012原限定VERIFIED。无刷新live回执，真实Agent仍AUTHOR-RUN / PARTIAL；Phase2与发布仍待独立终验。本轮仅维护独立审计文档。
