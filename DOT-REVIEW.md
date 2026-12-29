@@ -204,3 +204,13 @@ JDK21 冒烟门槛实质推进；全量真值和 live Skill 未通过，Phase 2/
 - DOT001–004/006–010及 #2–5 保持原限定验收。无真实数据、私有环境或额外运行。
 
 本轮仅维护独立审计文档和已授权 Issue。
+
+## 审核记录 015 · 2026-12-29 12:10（UTC+8）
+
+审核对象：[main@86e29c4](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/86e29c4af87547a0e32b2c53159bd5e6a6867805)，完整 SHA `86e29c4af87547a0e32b2c53159bd5e6a6867805`；独立模型 GPT-6.2 Astra Ultra。相对上轮向前2、落后0，5个文件；基础保护、审计链核对一致。[精确 CI 52442934965/JDK17 job162230201642](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52442934965/job/162230201642) 与 [JDK21 job162230201977](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52442934965/job/162230201977) 各50/50、零失败或跳过；9/12个输入与12/12、18/18变异负例通过，固定TDA比较通过。JDK21 artifact18110733690，15017 B，sha256:b9024ba7091d4d670c7511b1da66cc9b695353dac18b759aebef60bb2a1eb531（日志记录，未下载解包）。独立源码、差异及CI日志复核，未运行仓库代码。
+
+- **DOT-005 · P1 · PARTIAL，[#1](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/1) OPEN**：复合认证在原子规则之前的顺序修复及占位符处理已改善；RedactionCompletenessTest:319–421 全量17个标记正向到达/脱敏对照，紧凑1800B中4个证实到达、17个均未出现，常见半替换残片检查通过。仍需普通复合Cookie/Set-Cookie字段中的带引号成员、多成员组合的全量和紧凑正向对照，验证整体脱敏、邻接正常内容保留。未观察实际泄露；[补充评论](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/1#issuecomment-8173860925)回读，不公开敏感样例。
+- **DOT-012 · P2 · VERIFIED，[#7](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/7) CLOSED**：LockAnalyzer:183–210,216–242,330–357 冲突块的 monitor/JUC 声明参与歧义判定，冲突等待者排除；LockAnalyzerTest:473–566 证明相交两类循环被抑制、干净独立循环保留、歧义Top-N持有者为空，移除冲突后3个循环和正常归属恢复。原合成契约验收通过，[结案评论](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/7#issuecomment-8173861620)与状态回读一致。非任意异常输入的通用保证。
+- DOT001–004/006–011、#2–6保持此前限定验收。真实外部 Agent 仍 AUTHOR-RUN / PARTIAL，本轮未改变协议、会话回执或夹具；仍须固定当前制品、完整CLI stdout/stderr与退出码、逐条证据复核，不将CI通过等同Phase2/发布通过。
+
+本轮仅维护独立审计文档及已授权Issue。
