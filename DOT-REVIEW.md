@@ -192,3 +192,15 @@ JDK21 冒烟门槛实质推进；全量真值和 live Skill 未通过，Phase 2/
 - **DOT-011 · P2 · OPEN**：[ #6 中间采样证据](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/6)，多次采样的中间状态变化需可追溯，资源不足明确裁剪/拒判。
 - **DOT-012 · P2 · OPEN**：[ #7 输入标识冲突](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/7)，畸形或拼接输入应保守处理实例归属，不把未证实身份推断为死锁。
 - JUC 竞争 Top-N 仅传统 monitor 的统计口径应说明，不是已通过的 JUC cycle 退化；#2–5 保持关闭。新测试未本地运行。作者新增真实 Agent 报告仍待独立核验。
+
+## 审核记录 014 · 2026-12-29 11:10（UTC+8）
+
+审核对象：[main@46170cd](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/46170cd3f98870bbc0e233612e98e6297ac919d0)，完整 SHA `46170cd3f98870bbc0e233612e98e6297ac919d0`；独立模型 GPT-6.2 Astra Ultra。相对上次完整审查 ba5da49 向前3、落后0，12个文件；基础保护和可信审计链核实。[精确 CI 52433448055/JDK17 job162198511325](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52433448055/job/162198511325) 与 [JDK21 job162198511536](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52433448055/job/162198511536) 各48/48、0失败/跳过，各9/12输入，12/12和18/18变异负例；固定 TDA 依旧通过。JDK21 合成验证 artifact18107848461、15008B、sha256:198e75b4ab3ada4efc67764c3fcdc979027c263ae39d8a583ef391a9dbd67aa5，14日保留，未下载解包复算。本轮独立源码、文档和原始CI核查，未执行仓库代码。
+
+- **DOT-005 · P1 · PARTIAL，[#1](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/1) OPEN**：Redactor 新增结构化字段、转义形式，RedactionCompletenessTest:182–316 增加15种完整输出标记及紧凑报告正向/脱敏对照。仍需复合认证字段与其他脱敏规则的组合顺序完整覆盖，防止残片，当前新增测试未证明该门槛。[补充评论](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/1#issuecomment-8172630384) 回读成功。未观察实际泄露，具体敏感样例不公开。
+- **DOT-011 · P2 · VERIFIED，[#6](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/6) CLOSED**：ThreadPoolAnalyzer:180–247,289–303 决定性中间变化引用/证据数量限制及裁剪标记；ComparabilityAndDedupTest:611–671 三样本 WAITING→BLOCKED→WAITING，d2证据摘录可回查、d1/d2/d3引用闭合；3200B明确 BUDGET_EXCEEDED 且拒绝返回无证据结论。原范围通过，[评论](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/6#issuecomment-8172631100) 后结案。
+- **DOT-012 · P2 · PARTIAL，[#7](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/7) OPEN**：LockAnalyzer:54–110,124–172,440–451 独立块键、冲突tid/nid拒绝与保留可信footer；LockAnalyzerTest:411–471 冲突/正常不相交环及 distinct 控制通过。仍应在所有声明范围内确定唯一锁拥有者，补冲突声明与其他块相交的合成负控制；源码:183–205,216–231,312–350，monitor/JUC 与 Top-N 归属需保守处理。非已观测真实误诊，[补充评论](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/7#issuecomment-8172631964)。monitor-only Top-N已文档明确。
+- **实际 Coding Agent · AUTHOR-RUN / PARTIAL**：独立阅读 [协议](https://github.com/z1010223zero-pixel/jvm-offline-diag/blob/46170cd3f98870bbc0e233612e98e6297ac919d0/docs/AGENT_E2E_PROTOCOL.md) 和 [脱敏执行报告](https://github.com/z1010223zero-pixel/jvm-offline-diag/blob/46170cd3f98870bbc0e233612e98e6297ac919d0/docs/evidence/agent-e2e-opencode-2026-12-29.json)，作者报告在旧基线 ba5da49 下运行 OpenCode1.19.6/单模型，6个诊断场景先加载原生 Skill 再调用 CLI；5/6之后读原始小段，Compat Neg直接读取Skill（非原生加载），BT06首轮沙箱权限拒绝后第二次过（冻结 JDK17 2+2，不是动态 JDK21 2+3）。报告展示 BT03 保守拒判及BT04不可比等有价值结果。独立内存复算公开旧基线11个输入及Skill共12/12 SHA256一致，未复算兼容负例；这是公开输入来源核验，不是重跑会话或实际 CLI 输出。报告中主要为 tool/status/input 与最终答复，缺每次 CLI 实际 stdout/退出码及完整原始会话回执，尚不能独立验收全部证据引用/盲测评分。补可审计合成执行摘要与固定当前制品的真实项目级发现/CLI回执；单模型非普遍兼容，不批准Phase2或发布。
+- DOT001–004/006–010及 #2–5 保持原限定验收。无真实数据、私有环境或额外运行。
+
+本轮仅维护独立审计文档和已授权 Issue。
