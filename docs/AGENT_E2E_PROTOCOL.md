@@ -31,11 +31,11 @@
 > **Scope Boundary (`DOT-013`)**: [`scripts/verify_agent_e2e_receipt.py`](../scripts/verify_agent_e2e_receipt.py) is a deterministic **structural pre-check** — it is **not** an independent live run and **not** a complete semantic proof of diagnostic prose. Keyword/rubric checks only screen for obvious omissions or contradictions; independent human/model semantic review is still required before closing Phase 1.
 
 Every refreshed live Coding Agent E2E receipt MUST include:
-- Top-level `receipt_version: "2.0.0"`, 40-char `repo_sha` pinned to the tested `main` commit, `skill_sha256` matching `skill/SKILL.md`, `artifact_pin` (`artifact_sha256` 64-hex digest + `java_version`), `blind_isolation` flags, and `provider_discovery` (`agent_version`, `model_id`, `skill_discovered: true`, `discovery_command`, `discovery_exit_code: 0`, non-empty `discovery_stdout`).
-- Ordered `tool_trace` events (`seq` strictly increasing, `status: "completed"`) from which the pre-check independently derives CLI-before-raw-read ordering and binds the CLI `bash` event (`exit_code: 0`, `stdout_sha256`) to `cli_receipt` (never trusting self-reported booleans alone).
+- Top-level `receipt_version: "2.0.0"`, 40-char `repo_sha` pinned to the tested `main` commit, `skill_sha256` matching `skill/SKILL.md`, `artifact_pin` (`artifact_sha256` verified against external `--expected-artifact-sha256` / `--artifact-file` + `java_version`), `blind_isolation` flags, and `provider_discovery` (`agent_version`, `model_id`, `skill_discovered: true`, `discovery_command`, `discovery_exit_code: 0`, non-empty `discovery_stdout`).
+- Ordered `tool_trace` events (`seq` strictly increasing, `status: "completed"`) from which the pre-check independently derives CLI-before-raw-read ordering anchored to the **verified successful CLI event** (`exit_code: 0` AND `stdout_sha256 == cli_receipt.stdout_sha256`), rejecting raw reads that occur between a failed CLI attempt and a retry.
 - Per-case `cli_receipt` (`command`, `exit_code: 0`, full `stdout`, `stderr`, and `stdout_sha256 == sha256(stdout)`) validated against `schemas/jstack-report-v1.1.json`, with `report.inputs[].file_hash_sha256` and `byte_size` bound directly to the frozen fixtures in `fixtures/jstack`.
-- `Compat Neg` fixture hash pinning (`expected_input_sha256` matched in `input_files_sha256`) and trace verification confirming the agent read the pinned negative fixture before refusing `1.0.0`/transitional JSON.
-- Per-claim `evidence_citations` (`evidence_id`, `source_file_id`, `raw_line_range`) cross-checked verbatim against `cli_receipt.stdout`, `final_response`, AND causal linkage to the case's `confirmed_facts` / `signals` (including both independent deadlock facts on `BT-06`), plus contradiction screening (e.g., rejecting `"confirmed hang"` on `BT-03`).
+- `Compat Neg` external fixture hash pinning (`input_files_sha256` verified against external `--expected-compat-neg-sha256` / `--compat-neg-file`, never self-attested in the receipt) and trace verification requiring a real read event (`tool=read` or file-reading `bash` command) before refusing `1.0.0`/transitional JSON.
+- Per-claim `evidence_citations` (`evidence_id`, `source_file_id`, `raw_line_range`) cross-checked verbatim against `cli_receipt.stdout`, `final_response`, AND causal linkage to the case's `confirmed_facts` / `signals` (including both independent deadlock facts on `BT-06`), plus negation-aware contradiction screening (allowing valid negated refusal prose while rejecting unnegated `"confirmed hang"` on `BT-03`).
 
 Verify a live receipt with:
 
@@ -45,7 +45,9 @@ python3 scripts/verify_agent_e2e_receipt.py \
   --schema schemas/jstack-report-v1.1.json \
   --fixtures-dir fixtures/jstack \
   --skill-file skill/SKILL.md \
-  --expected-sha <40-hex-main-sha>
+  --expected-sha <40-hex-main-sha> \
+  --expected-artifact-sha256 <64-hex-artifact-sha256> \
+  --expected-compat-neg-sha256 <64-hex-compat-neg-sha256>
 ```
 
-CI runs `scripts/verify_agent_e2e_receipt.py --self-test` (1 positive baseline + 13 controlled negative mutations covering metadata tampering, swapped tool order, valid-report-wrong-input substitution, mismatched causal evidence, and unread `Compat Neg`) to verify the pre-check script itself; `--self-test` does **not** substitute for a live Coding Agent E2E run.
+CI runs `scripts/verify_agent_e2e_receipt.py --self-test` (2 positive controls including valid-negation refusal prose + 18 controlled negative mutations covering metadata tampering, external artifact/Compat-Neg hash mismatch, swapped/retry tool order, non-read Compat Neg mention, valid-report-wrong-input substitution, mismatched causal evidence, and unnegated contradictory claims) to verify the pre-check script itself; `--self-test` does **not** substitute for a live Coding Agent E2E run.

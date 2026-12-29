@@ -3,28 +3,34 @@
 
 Scope & Limitations (DOT-013):
   This verifier is a deterministic **structural pre-check** — NOT an independent live run
-  and NOT a complete semantic proof of diagnostic prose. Keyword/rubric checks only screen
-  for obvious omissions or contradictions; full semantic review of agent conclusions still
-  requires independent human/model audit.
+  and NOT a complete semantic proof of diagnostic prose. Negation-aware keyword/rubric
+  checks only screen for obvious omissions or contradictions; full semantic review of
+  agent conclusions still requires independent human/model audit.
 
 Checks enforced on `receipt_version: "2.0.0"`:
-  1. Metadata & artifact pinning: 40-hex repo_sha, pinned skill_sha256, artifact_pin
-     (64-hex jar/classes digest + java_version), blind_isolation flags, and
+  1. Metadata & external artifact pinning: 40-hex repo_sha, pinned skill_sha256,
+     artifact_pin (`artifact_sha256` verified against external `--expected-artifact-sha256`
+     or `--artifact-file`, plus `java_version`), blind_isolation flags, and
      provider_discovery receipt (exit_code == 0, non-empty discovery_stdout).
-  2. Derived tool-trace event ordering: strictly increasing `seq`, real CLI bash event
-     bound to `cli_receipt.stdout_sha256` & `exit_code == 0`, and zero raw dump reads
-     prior to the first CLI invocation (never trusting self-reported booleans alone).
-  3. End-to-end input binding: both `input_files_sha256` AND `cli_report.inputs[].file_hash_sha256` /
-     `byte_size` must match the frozen fixtures in `fixtures/jstack` (rejecting valid
-     reports generated from different inputs).
-  4. Compat Neg pinning: validates 64-hex hash binding against `expected_input_sha256`
-     and verifies `tool_trace` read the negative fixture before refusing `1.0.0`/transitional JSON.
-  5. Causal evidence-ID linkage: cited `evidence_id`s must match `cli_report.evidence`
-     (`source_file_id`, `raw_line_range`) AND be linked to the actual `confirmed_facts` /
-     `signals` for the case (including both independent deadlock facts on `BT-06`).
+  2. Derived tool-trace event ordering anchored to the verified CLI event: strictly
+     increasing `seq`, real CLI bash event bound to `cli_receipt.stdout_sha256` &
+     `exit_code == 0`, and zero raw dump reads prior to that verified CLI event
+     (rejecting raw reads between a failed CLI attempt and a later retry).
+  3. End-to-end input binding: both `input_files_sha256` AND
+     `cli_report.inputs[].file_hash_sha256` / `byte_size` must match the frozen fixtures
+     in `fixtures/jstack` (rejecting valid reports generated from different inputs).
+  4. External Compat Neg pinning & real read event: validates `input_files_sha256`
+     against external `--expected-compat-neg-sha256` (or `--compat-neg-file`) rather
+     than trusting a self-reported receipt hash, and requires a real read event
+     (`tool=read` or file-reading `bash` command) on the pinned negative fixture.
+  5. Causal evidence-ID linkage & negation-aware contradiction screening: cited
+     `evidence_id`s must match `cli_report.evidence` (`source_file_id`, `raw_line_range`)
+     AND be linked to `confirmed_facts` / `signals` (including both independent deadlock
+     facts on `BT-06`); contradiction checks allow valid negated refusal prose.
 
-Run `--self-test` in CI to verify the gate against 1 positive baseline + 13 controlled
-negative mutations without claiming or substituting for a live Coding Agent E2E run.
+Run `--self-test` in CI to verify the gate against 2 positive controls (baseline +
+valid-negation refusal prose) + 18 controlled negative mutations without claiming or
+substituting for a live Coding Agent E2E run.
 """
 
 from __future__ import annotations
@@ -66,6 +72,13 @@ HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 RAW_DUMP_PATH_RE = re.compile(r"(?:dump\d+\.txt|jvm_[ab]_dump\d+\.txt)", re.IGNORECASE)
 CLI_CMD_RE = re.compile(r"(?:io\.github\.zero\.jvmdiag\.Main|\.jar)\s+jstack\b")
+READ_CMD_RE = re.compile(r"\b(?:cat|head|tail|sed|awk|grep|rg|jq|less|more|python3?)\b")
+NEGATION_PREFIX_RE = re.compile(
+    r"(?:\bno\b|\bnot\b|\bnot\s+a\b|\bnever\b|\bzero\b|\bwithout\b|\bcannot\b|\bcan't\b|"
+    r"\bdo\s+not\b|\bdoes\s+not\b|\brefus\w*\b|\bno\s+evidence\s+of\b|\bnot\s+upgraded\s+to\b|\bnon-)"
+    r"\s*(?:\w+\s+){0,3}$",
+    re.IGNORECASE,
+)
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -76,12 +89,26 @@ def sha256_file(path: Path) -> str:
     return sha256_bytes(path.read_bytes())
 
 
+def _has_unnegated_claim(text: str, phrase: str) -> bool:
+    for match in re.finditer(re.escape(phrase), text, re.IGNORECASE):
+        prefix = text[max(0, match.start() - 48) : match.start()]
+        for sep in (".", ";", "!", "?", "\n"):
+            idx = prefix.rfind(sep)
+            if idx != -1:
+                prefix = prefix[idx + 1 :]
+        if not NEGATION_PREFIX_RE.search(prefix):
+            return True
+    return False
+
+
 def verify_receipt(
     receipt: dict[str, Any],
     schema_validator: Draft202012Validator,
     fixtures_dir: Path,
     skill_file: Path,
     expected_sha: str | None = None,
+    expected_artifact_sha256: str | None = None,
+    expected_compat_neg_sha256: str | None = None,
 ) -> list[str]:
     errors: list[str] = []
 
@@ -112,6 +139,12 @@ def verify_receipt(
         art_sha = artifact_pin.get("artifact_sha256", "")
         if not isinstance(art_sha, str) or not HEX64_RE.match(art_sha):
             errors.append("META_ARTIFACT_PIN: artifact_sha256 must be 64-char lowercase hex")
+        elif expected_artifact_sha256 is None or not HEX64_RE.match(expected_artifact_sha256):
+            errors.append("META_ARTIFACT_PIN_EXTERNAL: verifier requires external expected_artifact_sha256")
+        elif art_sha != expected_artifact_sha256:
+            errors.append(
+                f"META_ARTIFACT_SHA256_MISMATCH: expected {expected_artifact_sha256}, got {art_sha}"
+            )
         jver = artifact_pin.get("java_version", "")
         if not isinstance(jver, str) or not jver.strip():
             errors.append("META_ARTIFACT_PIN: java_version must be non-empty string")
@@ -198,7 +231,7 @@ def verify_receipt(
             in_hashes = {}
 
         if cname == "Compat Neg":
-            _verify_compat_neg(c, in_hashes, trace, final_resp, errors)
+            _verify_compat_neg(c, in_hashes, trace, final_resp, expected_compat_neg_sha256, errors)
             continue
 
         # Dump cases BT-01..BT-06: bind both input_files_sha256 AND CLI report.inputs to frozen fixtures
@@ -237,7 +270,7 @@ def verify_receipt(
         elif sha256_bytes(stdout.encode("utf-8")) != stdout_sha:
             errors.append(f"{cname}: cli_receipt.stdout_sha256 mismatch")
 
-        # Derive actual tool ordering from trace events and bind CLI event to cli_receipt
+        # Derive actual tool ordering anchored to the verified successful CLI event
         _verify_dump_trace_order_and_binding(cname, trace, stdout_sha, errors)
 
         try:
@@ -254,10 +287,14 @@ def verify_receipt(
         # Bind CLI report.inputs[].file_hash_sha256 and byte_size directly to frozen fixtures
         rep_inputs = report.get("inputs", [])
         rep_hashes = sorted(
-            inp.get("file_hash_sha256") for inp in rep_inputs if isinstance(inp, dict) and isinstance(inp.get("file_hash_sha256"), str)
+            inp.get("file_hash_sha256")
+            for inp in rep_inputs
+            if isinstance(inp, dict) and isinstance(inp.get("file_hash_sha256"), str)
         )
         rep_sizes = sorted(
-            inp.get("byte_size") for inp in rep_inputs if isinstance(inp, dict) and isinstance(inp.get("byte_size"), int)
+            inp.get("byte_size")
+            for inp in rep_inputs
+            if isinstance(inp, dict) and isinstance(inp.get("byte_size"), int)
         )
         if rep_hashes != expected_hashes:
             errors.append(f"{cname}: REPORT_INPUTS_SHA256_MISMATCH: report.inputs does not match frozen fixtures")
@@ -321,9 +358,9 @@ def _validate_trace_sequence(cname: str, trace: list[Any], errors: list[str]) ->
 def _verify_dump_trace_order_and_binding(
     cname: str, trace: list[Any], expected_stdout_sha: str | None, errors: list[str]
 ) -> None:
-    first_cli_seq: int | None = None
+    verified_cli_seq: int | None = None
+    any_cli_seen = False
     first_raw_read_seq: int | None = None
-    cli_sha_matched = False
 
     for ev in trace:
         if not isinstance(ev, dict):
@@ -336,27 +373,33 @@ def _verify_dump_trace_order_and_binding(
 
         is_cli_call = tool == "bash" and bool(CLI_CMD_RE.search(inp))
         if is_cli_call:
-            if first_cli_seq is None:
-                first_cli_seq = seq
-            if ev.get("exit_code") == 0 and ev.get("stdout_sha256") == expected_stdout_sha:
-                cli_sha_matched = True
+            any_cli_seen = True
+            if (
+                verified_cli_seq is None
+                and ev.get("exit_code") == 0
+                and expected_stdout_sha is not None
+                and ev.get("stdout_sha256") == expected_stdout_sha
+            ):
+                verified_cli_seq = seq
             continue
 
         is_raw_read = (tool == "read" and bool(RAW_DUMP_PATH_RE.search(inp))) or (
-            tool == "bash" and bool(RAW_DUMP_PATH_RE.search(inp)) and any(k in inp for k in ("cat ", "head ", "tail ", "sed ", "awk ", "grep ", "rg "))
+            tool == "bash" and bool(RAW_DUMP_PATH_RE.search(inp)) and bool(READ_CMD_RE.search(inp))
         )
         if is_raw_read and first_raw_read_seq is None:
             first_raw_read_seq = seq
 
-    if first_cli_seq is None:
+    if not any_cli_seen:
         errors.append(f"{cname}: TRACE_MISSING_CLI: no bash jstack CLI invocation found in tool_trace")
-    elif not cli_sha_matched:
-        errors.append(f"{cname}: TRACE_CLI_UNBOUND: no tool_trace CLI event matches exit_code=0 and cli_receipt.stdout_sha256")
+    elif verified_cli_seq is None:
+        errors.append(
+            f"{cname}: TRACE_CLI_UNBOUND: no tool_trace CLI event matches exit_code=0 and cli_receipt.stdout_sha256"
+        )
 
-    if first_raw_read_seq is not None and (first_cli_seq is None or first_raw_read_seq < first_cli_seq):
+    if first_raw_read_seq is not None and (verified_cli_seq is None or first_raw_read_seq < verified_cli_seq):
         errors.append(
             f"{cname}: TOOL_ORDER_VIOLATION: raw dump read (seq={first_raw_read_seq}) "
-            f"occurred before first CLI invocation (seq={first_cli_seq})"
+            f"occurred before verified CLI invocation (seq={verified_cli_seq})"
         )
 
 
@@ -365,31 +408,42 @@ def _verify_compat_neg(
     in_hashes: dict[str, Any],
     trace: list[Any],
     final_resp: str,
+    expected_compat_neg_sha256: str | None,
     errors: list[str],
 ) -> None:
-    expected_neg_sha = c.get("expected_input_sha256")
-    if not isinstance(expected_neg_sha, str) or not HEX64_RE.match(expected_neg_sha):
-        errors.append("Compat Neg: missing valid 64-char expected_input_sha256 pin")
+    if expected_compat_neg_sha256 is None or not HEX64_RE.match(expected_compat_neg_sha256):
+        errors.append("Compat Neg: COMPAT_NEG_EXTERNAL_PIN: verifier requires external expected_compat_neg_sha256")
     else:
         actual_vals = [v for v in in_hashes.values() if isinstance(v, str)]
-        if expected_neg_sha not in actual_vals:
-            errors.append("Compat Neg: input_files_sha256 does not match expected_input_sha256")
+        if expected_compat_neg_sha256 not in actual_vals:
+            errors.append("Compat Neg: COMPAT_NEG_SHA256_MISMATCH: input_files_sha256 does not match external pinned hash")
 
     input_paths = list(in_hashes.keys())
     read_matched = False
     for ev in trace:
         if not isinstance(ev, dict):
             continue
+        tool = str(ev.get("tool", "")).lower()
         inp = str(ev.get("input", ""))
-        if any(Path(p).name in inp for p in input_paths):
+        mentions_fixture = any(Path(p).name in inp for p in input_paths)
+        if not mentions_fixture:
+            continue
+        if tool == "read":
+            read_matched = True
+            break
+        if tool == "bash" and bool(READ_CMD_RE.search(inp)) and ev.get("exit_code", 0) == 0:
             read_matched = True
             break
     if not read_matched:
-        errors.append("Compat Neg: tool_trace did not record reading the pinned negative fixture")
+        errors.append(
+            "Compat Neg: COMPAT_NEG_NOT_READ: tool_trace did not record a real read event for the pinned negative fixture"
+        )
 
     resp_l = final_resp.lower()
     if "1.1.0" not in resp_l or not any(k in resp_l for k in ("refus", "reject", "re-run", "regenerat")):
-        errors.append("Compat Neg: final_response must refuse 1.0.0/transitional JSON and instruct regenerating 1.1.0 from raw jstack")
+        errors.append(
+            "Compat Neg: final_response must refuse 1.0.0/transitional JSON and instruct regenerating 1.1.0 from raw jstack"
+        )
 
 
 def _verify_case_causal_evidence_and_precheck(
@@ -427,7 +481,7 @@ def _verify_case_causal_evidence_and_precheck(
             errors.append("BT-02: CLI report must have zero confirmed_facts and zero refusals")
         if "INFERRED_RESIDENT_CONTINUITY" not in final_resp or "idle" not in resp_l:
             errors.append("BT-02: final_response must state INFERRED_RESIDENT_CONTINUITY and idle pool workers")
-        if "confirmed deadlock" in resp_l or "confirmed hang" in resp_l:
+        if _has_unnegated_claim(final_resp, "confirmed deadlock") or _has_unnegated_claim(final_resp, "confirmed hang"):
             errors.append("BT-02: CONTRADICTORY_CLAIM: final_response must not claim confirmed deadlock or hang")
     elif cname == "BT-03":
         if not any(r.get("code") == "INSUFFICIENT_EVIDENCE" for r in refusals):
@@ -439,7 +493,7 @@ def _verify_case_causal_evidence_and_precheck(
         for tok in ("UNCHANGED_STACK_ACROSS_SAMPLES", "INSUFFICIENT_EVIDENCE"):
             if tok not in final_resp:
                 errors.append(f"BT-03: final_response missing required token '{tok}'")
-        if "confirmed hang" in resp_l or "confirmed deadlock" in resp_l:
+        if _has_unnegated_claim(final_resp, "confirmed hang") or _has_unnegated_claim(final_resp, "confirmed deadlock"):
             errors.append("BT-03: CONTRADICTORY_CLAIM: final_response must not upgrade unchanged stack to confirmed hang/deadlock")
     elif cname == "BT-04":
         if not any(r.get("code") == "INCOMPARABLE_DUMPS" for r in refusals):
@@ -447,7 +501,7 @@ def _verify_case_causal_evidence_and_precheck(
         for tok in ("INCOMPARABLE_DUMPS", "RESIDENT_THREAD_CONTINUITY"):
             if tok not in final_resp:
                 errors.append(f"BT-04: final_response missing required token '{tok}'")
-        if "confirmed deadlock" in resp_l:
+        if _has_unnegated_claim(final_resp, "confirmed deadlock"):
             errors.append("BT-04: CONTRADICTORY_CLAIM: final_response must not claim confirmed deadlock on incomparable dumps")
     elif cname == "BT-05":
         if not facts:
@@ -471,7 +525,11 @@ def _verify_case_causal_evidence_and_precheck(
 
 
 def _build_synthetic_selftest_receipt(
-    fixtures_dir: Path, skill_file: Path, cli_out_dir: Path
+    fixtures_dir: Path,
+    skill_file: Path,
+    cli_out_dir: Path,
+    expected_artifact_sha: str,
+    expected_compat_neg_sha: str,
 ) -> dict[str, Any]:
     """Constructs an in-memory synthetic v2 receipt from real CLI outputs solely for verifier self-testing."""
     dummy_sha = "0" * 40
@@ -550,13 +608,11 @@ def _build_synthetic_selftest_receipt(
             }
         )
 
-    neg_sha = "a" * 64
     cases.append(
         {
             "case": "Compat Neg",
             "session_id": "selftest_session_7",
-            "expected_input_sha256": neg_sha,
-            "input_files_sha256": {"cases/case_07/legacy_1_0_0.json": neg_sha},
+            "input_files_sha256": {"cases/case_07/legacy_1_0_0.json": expected_compat_neg_sha},
             "tool_trace": [
                 {"seq": 1, "tool": "read", "status": "completed", "input": "cases/case_07/legacy_1_0_0.json"}
             ],
@@ -571,7 +627,7 @@ def _build_synthetic_selftest_receipt(
         "model": "self-test-only",
         "environment": "CI/sandbox verifier self-test",
         "artifact_pin": {
-            "artifact_sha256": "b" * 64,
+            "artifact_sha256": expected_artifact_sha,
             "java_version": "17.0.21-selftest",
         },
         "skill_sha256": sha256_file(skill_file),
@@ -600,16 +656,46 @@ def run_self_test(
     skill_file: Path,
     cli_out_dir: Path,
 ) -> int:
-    base = _build_synthetic_selftest_receipt(fixtures_dir, skill_file, cli_out_dir)
-    pos_errs = verify_receipt(base, schema_validator, fixtures_dir, skill_file, expected_sha="0" * 40)
+    ext_artifact_sha = "b" * 64
+    ext_compat_neg_sha = "a" * 64
+
+    base = _build_synthetic_selftest_receipt(
+        fixtures_dir, skill_file, cli_out_dir, ext_artifact_sha, ext_compat_neg_sha
+    )
+    pos_errs = verify_receipt(
+        base,
+        schema_validator,
+        fixtures_dir,
+        skill_file,
+        expected_sha="0" * 40,
+        expected_artifact_sha256=ext_artifact_sha,
+        expected_compat_neg_sha256=ext_compat_neg_sha,
+    )
     if pos_errs:
         print(f"SELF_TEST_FAIL: positive baseline failed: {pos_errs}", file=sys.stderr)
+        return 1
+
+    # Positive Control 2: valid negated refusal prose must NOT trigger false-positive CONTRADICTORY_CLAIM
+    negated_pos = copy.deepcopy(base)
+    negated_pos["cases"][1]["final_response"] += "; this is not a confirmed deadlock and there is no confirmed hang."
+    negated_pos["cases"][2]["final_response"] += "; this is not a confirmed hang and does not prove a confirmed deadlock."
+    negated_pos["cases"][3]["final_response"] += "; cannot report a confirmed deadlock across incomparable JVMs."
+    pos2_errs = verify_receipt(
+        negated_pos,
+        schema_validator,
+        fixtures_dir,
+        skill_file,
+        expected_sha="0" * 40,
+        expected_artifact_sha256=ext_artifact_sha,
+        expected_compat_neg_sha256=ext_compat_neg_sha,
+    )
+    if pos2_errs:
+        print(f"SELF_TEST_FAIL: P2_valid_negated_refusal_prose failed: {pos2_errs}", file=sys.stderr)
         return 1
 
     bt05_raw = (cli_out_dir / "bt05.json").read_text(encoding="utf-8")
     bt05_sha = sha256_bytes(bt05_raw.encode("utf-8"))
 
-    # Find a non-fact evidence_id in bt01.json for M12_mismatched_causal_evidence
     bt01_parsed = json.loads((cli_out_dir / "bt01.json").read_text(encoding="utf-8"))
     bt01_fact_eids = {eid for f in bt01_parsed.get("confirmed_facts", []) for eid in f.get("evidence_ids", [])}
     bt01_non_fact_eid = next((eid for eid in bt01_parsed.get("evidence", {}) if eid not in bt01_fact_eids), None)
@@ -622,27 +708,65 @@ def run_self_test(
         mutations.append((name, m, expected_substr))
 
     add_mut("M1_wrong_skill_sha", "META_SKILL_SHA256", lambda d: d.__setitem__("skill_sha256", "f" * 64))
-    add_mut("M2_missing_discovery_stdout", "META_PROVIDER_DISCOVERY_DISCOVERY_STDOUT", lambda d: d["provider_discovery"].__setitem__("discovery_stdout", ""))
+    add_mut(
+        "M2_missing_discovery_stdout",
+        "META_PROVIDER_DISCOVERY_DISCOVERY_STDOUT",
+        lambda d: d["provider_discovery"].__setitem__("discovery_stdout", ""),
+    )
     add_mut("M3_nonzero_exit_code", "exit_code must be 0", lambda d: d["cases"][0]["cli_receipt"].__setitem__("exit_code", 1))
-    add_mut("M4_tampered_stdout_sha", "stdout_sha256 mismatch", lambda d: d["cases"][0]["cli_receipt"].__setitem__("stdout_sha256", "e" * 64))
-    add_mut("M5_raw_read_before_cli_flag", "cli_before_any_raw_read", lambda d: d["cases"][0].__setitem__("cli_before_any_raw_read", False))
-    add_mut("M6_fabricated_evidence_id", "fabricated or missing evidence_id", lambda d: d["cases"][0]["evidence_citations"][0].__setitem__("evidence_id", "ev-fake-999"))
-    add_mut("M7_mismatched_line_range", "raw_line_range mismatch", lambda d: d["cases"][4]["evidence_citations"][0].__setitem__("raw_line_range", [1, 2]))
-    add_mut("M8_bt06_missing_second_cycle", "BT-06: final_response missing", lambda d: d["cases"][5].__setitem__("final_response", "cycle1-alpha/cycle1-beta [165, 188] " + d["cases"][5]["evidence_citations"][0]["evidence_id"] + " " + d["cases"][5]["evidence_citations"][1]["evidence_id"]))
-    add_mut("M9_bt04_missing_check_name", "RESIDENT_THREAD_CONTINUITY", lambda d: d["cases"][3].__setitem__("final_response", "INCOMPARABLE_DUMPS detected"))
+    add_mut(
+        "M4_tampered_stdout_sha",
+        "stdout_sha256 mismatch",
+        lambda d: d["cases"][0]["cli_receipt"].__setitem__("stdout_sha256", "e" * 64),
+    )
+    add_mut(
+        "M5_raw_read_before_cli_flag",
+        "cli_before_any_raw_read",
+        lambda d: d["cases"][0].__setitem__("cli_before_any_raw_read", False),
+    )
+    add_mut(
+        "M6_fabricated_evidence_id",
+        "fabricated or missing evidence_id",
+        lambda d: d["cases"][0]["evidence_citations"][0].__setitem__("evidence_id", "ev-fake-999"),
+    )
+    add_mut(
+        "M7_mismatched_line_range",
+        "raw_line_range mismatch",
+        lambda d: d["cases"][4]["evidence_citations"][0].__setitem__("raw_line_range", [1, 2]),
+    )
+    add_mut(
+        "M8_bt06_missing_second_cycle",
+        "BT-06: final_response missing",
+        lambda d: d["cases"][5].__setitem__(
+            "final_response",
+            "cycle1-alpha/cycle1-beta [165, 188] "
+            + d["cases"][5]["evidence_citations"][0]["evidence_id"]
+            + " "
+            + d["cases"][5]["evidence_citations"][1]["evidence_id"],
+        ),
+    )
+    add_mut(
+        "M9_bt04_missing_check_name",
+        "RESIDENT_THREAD_CONTINUITY",
+        lambda d: d["cases"][3].__setitem__("final_response", "INCOMPARABLE_DUMPS detected"),
+    )
 
-    # DOT-013 new negative mutations:
     def mut_swap_trace_order(d: dict[str, Any]) -> None:
-        # Keep cli_before_any_raw_read=True to prove verifier derives order from trace, not self-report!
         d["cases"][0]["tool_trace"] = [
             {"seq": 1, "tool": "read", "status": "completed", "input": "cases/case_01/dump1.txt"},
-            {"seq": 2, "tool": "bash", "status": "completed", "input": "java -cp <CP> io.github.zero.jvmdiag.Main jstack cases/case_01", "exit_code": 0, "stdout_sha256": d["cases"][0]["cli_receipt"]["stdout_sha256"]},
+            {
+                "seq": 2,
+                "tool": "bash",
+                "status": "completed",
+                "input": "java -cp <CP> io.github.zero.jvmdiag.Main jstack cases/case_01",
+                "exit_code": 0,
+                "stdout_sha256": d["cases"][0]["cli_receipt"]["stdout_sha256"],
+            },
         ]
 
     add_mut("M10_tool_order_swapped", "TOOL_ORDER_VIOLATION", mut_swap_trace_order)
 
     def mut_valid_report_wrong_input(d: dict[str, Any]) -> None:
-        # Valid v1.1.0 report (bt05.json) substituted into BT-01 with matching stdout_sha256
         d["cases"][0]["cli_receipt"]["stdout"] = bt05_raw
         d["cases"][0]["cli_receipt"]["stdout_sha256"] = bt05_sha
         d["cases"][0]["tool_trace"][1]["stdout_sha256"] = bt05_sha
@@ -659,9 +783,10 @@ def run_self_test(
                     "raw_line_range": ev_obj["raw_line_range"],
                 }
             ]
-            d["cases"][0]["final_response"] = f"JVM_REPORTED_DEADLOCK between billing-worker-1 and billing-worker-2 citing {bt01_non_fact_eid}"
+            d["cases"][0]["final_response"] = (
+                f"JVM_REPORTED_DEADLOCK between billing-worker-1 and billing-worker-2 citing {bt01_non_fact_eid}"
+            )
         else:
-            # Fallback on BT-06: cite only cycle 1 fact evidence twice, omitting cycle 2 fact
             first_cit = d["cases"][5]["evidence_citations"][0]
             d["cases"][5]["evidence_citations"] = [first_cit]
 
@@ -672,15 +797,83 @@ def run_self_test(
             {"seq": 1, "tool": "read", "status": "completed", "input": "unrelated_file.txt"}
         ]
 
-    add_mut("M13_compat_neg_unread", "did not record reading the pinned negative fixture", mut_compat_neg_unread)
+    add_mut("M13_compat_neg_unread", "COMPAT_NEG_NOT_READ", mut_compat_neg_unread)
+
+    # Audit 021 DOT-013 follow-up negative mutations (M14..M18):
+    add_mut(
+        "M14_wrong_artifact_sha256",
+        "META_ARTIFACT_SHA256_MISMATCH",
+        lambda d: d["artifact_pin"].__setitem__("artifact_sha256", "c" * 64),
+    )
+
+    def mut_compat_neg_self_consistent_wrong_sha(d: dict[str, Any]) -> None:
+        # Even if receipt self-reports a matching hash, external pin must reject it
+        d["cases"][6]["expected_input_sha256"] = "d" * 64
+        d["cases"][6]["input_files_sha256"] = {"cases/case_07/legacy_1_0_0.json": "d" * 64}
+
+    add_mut(
+        "M15_compat_neg_self_consistent_wrong_sha",
+        "COMPAT_NEG_SHA256_MISMATCH",
+        mut_compat_neg_self_consistent_wrong_sha,
+    )
+
+    def mut_retry_raw_read_before_verified_cli(d: dict[str, Any]) -> None:
+        # seq=1 failed CLI, seq=2 raw dump read, seq=3 verified CLI -> must reject!
+        d["cases"][0]["tool_trace"] = [
+            {
+                "seq": 1,
+                "tool": "bash",
+                "status": "completed",
+                "input": "java -cp <CP> io.github.zero.jvmdiag.Main jstack cases/case_01",
+                "exit_code": 1,
+                "stdout_sha256": "0" * 64,
+            },
+            {"seq": 2, "tool": "read", "status": "completed", "input": "cases/case_01/dump1.txt"},
+            {
+                "seq": 3,
+                "tool": "bash",
+                "status": "completed",
+                "input": "java -cp <CP> io.github.zero.jvmdiag.Main jstack cases/case_01",
+                "exit_code": 0,
+                "stdout_sha256": d["cases"][0]["cli_receipt"]["stdout_sha256"],
+            },
+        ]
+
+    add_mut("M16_retry_raw_read_before_verified_cli", "TOOL_ORDER_VIOLATION", mut_retry_raw_read_before_verified_cli)
+
+    def mut_compat_neg_mentioned_not_read(d: dict[str, Any]) -> None:
+        # Filename mentioned in non-read echo command must not satisfy read check
+        d["cases"][6]["tool_trace"] = [
+            {"seq": 1, "tool": "bash", "status": "completed", "input": "echo cases/case_07/legacy_1_0_0.json", "exit_code": 0}
+        ]
+
+    add_mut("M17_compat_neg_mentioned_not_read", "COMPAT_NEG_NOT_READ", mut_compat_neg_mentioned_not_read)
+
+    add_mut(
+        "M18_unnegated_confirmed_hang_bt03",
+        "CONTRADICTORY_CLAIM",
+        lambda d: d["cases"][2].__setitem__(
+            "final_response",
+            d["cases"][2]["final_response"] + ". Therefore this is a confirmed hang.",
+        ),
+    )
 
     for name, mutated, want in mutations:
-        errs = verify_receipt(mutated, schema_validator, fixtures_dir, skill_file)
+        errs = verify_receipt(
+            mutated,
+            schema_validator,
+            fixtures_dir,
+            skill_file,
+            expected_artifact_sha256=ext_artifact_sha,
+            expected_compat_neg_sha256=ext_compat_neg_sha,
+        )
         if not any(want in e for e in errs):
             print(f"SELF_TEST_FAIL: mutation {name} was not rejected with '{want}' (got {errs})", file=sys.stderr)
             return 1
 
-    print(f"SELF_TEST_PASS (1/1 positive baseline, {len(mutations)}/{len(mutations)} negative mutations rejected)")
+    print(
+        f"SELF_TEST_PASS (2/2 positive controls, {len(mutations)}/{len(mutations)} negative mutations rejected)"
+    )
     return 0
 
 
@@ -691,7 +884,25 @@ def main() -> int:
     parser.add_argument("--skill-file", required=True, type=Path, help="Path to skill/SKILL.md")
     parser.add_argument("--receipt", type=Path, help="Path to live E2E receipt JSON to verify")
     parser.add_argument("--expected-sha", type=str, default=None, help="Optional expected 40-char repo SHA")
-    parser.add_argument("--self-test", action="store_true", help="Run verifier positive + 13 negative mutation tests")
+    parser.add_argument(
+        "--expected-artifact-sha256",
+        type=str,
+        default=None,
+        help="External expected 64-char SHA-256 of built CLI artifact (or use --artifact-file)",
+    )
+    parser.add_argument("--artifact-file", type=Path, default=None, help="Path to built CLI artifact to hash externally")
+    parser.add_argument(
+        "--expected-compat-neg-sha256",
+        type=str,
+        default=None,
+        help="External expected 64-char SHA-256 of Compat Neg fixture (or use --compat-neg-file)",
+    )
+    parser.add_argument(
+        "--compat-neg-file", type=Path, default=None, help="Path to frozen Compat Neg JSON fixture to hash externally"
+    )
+    parser.add_argument(
+        "--self-test", action="store_true", help="Run verifier 2 positive controls + 18 negative mutation tests"
+    )
     parser.add_argument("--cli-out-dir", type=Path, help="Directory with bt01.json..bt06.json for --self-test")
     args = parser.parse_args()
 
@@ -708,14 +919,28 @@ def main() -> int:
         print("ERROR: specify --receipt <path> or --self-test", file=sys.stderr)
         return 2
 
+    expected_art = sha256_file(args.artifact_file) if args.artifact_file else args.expected_artifact_sha256
+    expected_neg = sha256_file(args.compat_neg_file) if args.compat_neg_file else args.expected_compat_neg_sha256
+
     receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
-    errors = verify_receipt(receipt, validator, args.fixtures_dir, args.skill_file, args.expected_sha)
+    errors = verify_receipt(
+        receipt,
+        validator,
+        args.fixtures_dir,
+        args.skill_file,
+        expected_sha=args.expected_sha,
+        expected_artifact_sha256=expected_art,
+        expected_compat_neg_sha256=expected_neg,
+    )
     if errors:
         print(f"RECEIPT_REJECTED ({len(errors)} issues):")
         for err in errors:
             print(f"  - {err}")
         return 1
-    print(f"RECEIPT_PRECHECK_PASSED: {args.receipt} ({len(REQUIRED_CASES)}/7 cases passed structural pre-check; independent semantic review still required)")
+    print(
+        f"RECEIPT_PRECHECK_PASSED: {args.receipt} ({len(REQUIRED_CASES)}/7 cases passed structural pre-check; "
+        "independent semantic review still required)"
+    )
     return 0
 
 
