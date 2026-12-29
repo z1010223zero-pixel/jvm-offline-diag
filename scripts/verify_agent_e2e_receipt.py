@@ -29,7 +29,7 @@ Checks enforced on `receipt_version: "2.0.0"`:
      facts on `BT-06`); contradiction checks allow valid negated refusal prose.
 
 Run `--self-test` in CI to verify the gate against 2 positive controls (baseline +
-valid-negation refusal prose) + 18 controlled negative mutations without claiming or
+valid-negation refusal prose) + 19 controlled negative mutations without claiming or
 substituting for a live Coding Agent E2E run.
 """
 
@@ -403,6 +403,13 @@ def _verify_dump_trace_order_and_binding(
         )
 
 
+def _normalize_rel_path(path_str: str) -> str:
+    cleaned = path_str.replace("\\", "/").strip().strip("'\"")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned
+
+
 def _verify_compat_neg(
     c: dict[str, Any],
     in_hashes: dict[str, Any],
@@ -411,32 +418,44 @@ def _verify_compat_neg(
     expected_compat_neg_sha256: str | None,
     errors: list[str],
 ) -> None:
+    pinned_paths: list[str] = []
     if expected_compat_neg_sha256 is None or not HEX64_RE.match(expected_compat_neg_sha256):
         errors.append("Compat Neg: COMPAT_NEG_EXTERNAL_PIN: verifier requires external expected_compat_neg_sha256")
     else:
-        actual_vals = [v for v in in_hashes.values() if isinstance(v, str)]
-        if expected_compat_neg_sha256 not in actual_vals:
+        pinned_paths = [
+            _normalize_rel_path(k)
+            for k, v in in_hashes.items()
+            if isinstance(k, str) and v == expected_compat_neg_sha256
+        ]
+        if not pinned_paths:
             errors.append("Compat Neg: COMPAT_NEG_SHA256_MISMATCH: input_files_sha256 does not match external pinned hash")
 
-    input_paths = list(in_hashes.keys())
+    # Bind the read event strictly to the exact normalized path(s) carrying expected_compat_neg_sha256
     read_matched = False
     for ev in trace:
         if not isinstance(ev, dict):
             continue
         tool = str(ev.get("tool", "")).lower()
-        inp = str(ev.get("input", ""))
-        mentions_fixture = any(Path(p).name in inp for p in input_paths)
-        if not mentions_fixture:
+        inp_norm = _normalize_rel_path(str(ev.get("input", "")))
+        if not pinned_paths:
             continue
-        if tool == "read":
+        if tool == "read" and any(inp_norm == pp for pp in pinned_paths):
             read_matched = True
             break
-        if tool == "bash" and bool(READ_CMD_RE.search(inp)) and ev.get("exit_code", 0) == 0:
+        if (
+            tool == "bash"
+            and bool(READ_CMD_RE.search(inp_norm))
+            and ev.get("exit_code", 0) == 0
+            and any(
+                re.search(r"(?:^|[\s'\"=/])" + re.escape(pp) + r"(?:$|[\s'\"])", inp_norm)
+                for pp in pinned_paths
+            )
+        ):
             read_matched = True
             break
-    if not read_matched:
+    if pinned_paths and not read_matched:
         errors.append(
-            "Compat Neg: COMPAT_NEG_NOT_READ: tool_trace did not record a real read event for the pinned negative fixture"
+            "Compat Neg: COMPAT_NEG_NOT_READ: tool_trace did not record a real read event for the exact pinned negative fixture path"
         )
 
     resp_l = final_resp.lower()
@@ -858,6 +877,22 @@ def run_self_test(
         ),
     )
 
+    def mut_compat_neg_two_inputs_decoy_read(d: dict[str, Any]) -> None:
+        # Two inputs: pinned fixture has matching hash (never read), decoy has different hash (read) -> must reject!
+        d["cases"][6]["input_files_sha256"] = {
+            "cases/case_07/legacy_1_0_0.json": ext_compat_neg_sha,
+            "cases/case_07/decoy.json": "e" * 64,
+        }
+        d["cases"][6]["tool_trace"] = [
+            {"seq": 1, "tool": "read", "status": "completed", "input": "cases/case_07/decoy.json"}
+        ]
+
+    add_mut(
+        "M19_compat_neg_two_inputs_decoy_read",
+        "COMPAT_NEG_NOT_READ",
+        mut_compat_neg_two_inputs_decoy_read,
+    )
+
     for name, mutated, want in mutations:
         errs = verify_receipt(
             mutated,
@@ -901,7 +936,7 @@ def main() -> int:
         "--compat-neg-file", type=Path, default=None, help="Path to frozen Compat Neg JSON fixture to hash externally"
     )
     parser.add_argument(
-        "--self-test", action="store_true", help="Run verifier 2 positive controls + 18 negative mutation tests"
+        "--self-test", action="store_true", help="Run verifier 2 positive controls + 19 negative mutation tests"
     )
     parser.add_argument("--cli-out-dir", type=Path, help="Directory with bt01.json..bt06.json for --self-test")
     args = parser.parse_args()
