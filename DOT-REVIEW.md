@@ -184,3 +184,11 @@ JDK21 冒烟门槛实质推进；全量真值和 live Skill 未通过，Phase 2/
 - **实际 Coding Agent · PENDING**：真实 Skill 发现、调用、独立盲测及引用仍需授权验证。Phase2 维持此门槛，未发布。
 
 仅更新独立审计文档。
+
+## 外部意见独立复核 · 2026-12-29（UTC+8）
+
+本次针对外部意见的单点源码核验：main `874e3a7ad91d1c6eb9986a4eb0c0a0fdf9ad6c7d`，[精确 CI](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52426461182) 成功；不是该 SHA 的完整产品审计。原已验收范围保留，以下新证据更新状态。
+- **DOT-005 · P1 · REOPENED**：新增结构化字段与复合认证完整出口覆盖边界，[#1 补充验收](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/1#issuecomment-8171177647)。原合成标记和紧凑输出对照仍有效；要求真实合成 CLI 双向对照。未观察实际泄露，敏感细节不公开。
+- **DOT-011 · P2 · OPEN**：[ #6 中间采样证据](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/6)，多次采样的中间状态变化需可追溯，资源不足明确裁剪/拒判。
+- **DOT-012 · P2 · OPEN**：[ #7 输入标识冲突](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/7)，畸形或拼接输入应保守处理实例归属，不把未证实身份推断为死锁。
+- JUC 竞争 Top-N 仅传统 monitor 的统计口径应说明，不是已通过的 JUC cycle 退化；#2–5 保持关闭。新测试未本地运行。作者新增真实 Agent 报告仍待独立核验。
