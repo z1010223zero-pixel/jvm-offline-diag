@@ -181,16 +181,22 @@ public final class LockAnalyzer {
             Set<String> ambiguousOwnableLocks = new HashSet<>();
 
             for (ParsedThread t : dump.threads()) {
-                if (conflictingThreadIndices.contains(t.index())) {
-                    continue;
-                }
+                boolean conflicting = conflictingThreadIndices.contains(t.index());
                 for (String lockId : t.lockedIds()) {
+                    if (conflicting) {
+                        ambiguousMonitorLocks.add(lockId);
+                        continue;
+                    }
                     ParsedThread existing = monitorHolders.putIfAbsent(lockId, t);
                     if (existing != null && existing.index() != t.index()) {
                         ambiguousMonitorLocks.add(lockId);
                     }
                 }
                 for (String syncId : t.lockedOwnableSynchronizerIds()) {
+                    if (conflicting) {
+                        ambiguousOwnableLocks.add(syncId);
+                        continue;
+                    }
                     ParsedThread existing = ownableSyncHolders.putIfAbsent(syncId, t);
                     if (existing != null && existing.index() != t.index()) {
                         ambiguousOwnableLocks.add(syncId);
@@ -324,16 +330,20 @@ public final class LockAnalyzer {
             for (ParsedThread t : latest.threads()) {
                 boolean conflicting = (t.tid() != null && !t.tid().isBlank() && latestTidCounts.getOrDefault(t.tid(), 0) > 1)
                         || (t.nid() != null && !t.nid().isBlank() && latestNidCounts.getOrDefault(t.nid(), 0) > 1);
-                if (!conflicting) {
-                    for (String lockId : t.lockedIds()) {
-                        ParsedThread prev = holders.putIfAbsent(lockId, t);
-                        if (prev != null && prev.index() != t.index()) {
-                            ambiguousHolders.add(lockId);
-                        }
+                for (String lockId : t.lockedIds()) {
+                    if (conflicting) {
+                        ambiguousHolders.add(lockId);
+                        continue;
+                    }
+                    ParsedThread prev = holders.putIfAbsent(lockId, t);
+                    if (prev != null && prev.index() != t.index()) {
+                        ambiguousHolders.add(lockId);
                     }
                 }
-                for (String wLock : t.waitingToLockIds()) {
-                    waitersByLock.computeIfAbsent(wLock, k -> new ArrayList<>()).add(t);
+                if (!conflicting) {
+                    for (String wLock : t.waitingToLockIds()) {
+                        waitersByLock.computeIfAbsent(wLock, k -> new ArrayList<>()).add(t);
+                    }
                 }
             }
             for (String amb : ambiguousHolders) {

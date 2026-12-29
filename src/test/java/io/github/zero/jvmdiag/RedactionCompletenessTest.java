@@ -315,4 +315,109 @@ class RedactionCompletenessTest {
         }
         assertTrue(compactRedJson.contains("healthy"));
     }
+
+    @Test
+    void compositeAuthCombinedWithUrlsEmailsTokensRedactedWithoutHalfReplacedFragmentsInCliOutputs(@TempDir Path tmp) throws Exception {
+        String headerPayload =
+                "Full thread dump OpenJDK 64-Bit Server VM (17.0.21) "
+                        + "Authorization: Digest username=synuser@example.test, realm=synrealm, "
+                        + "uri=https://syn-auth.example.test/v1/cb?api_key=SYNDIGKEY99, response=SYNDIGRESP88 | "
+                        + "Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7SYNTH99/20261229/us-east-1/s3/aws4_request, "
+                        + "SignedHeaders=host;x-amz-date;x-amz-content-sha256, Signature=SYNAWSSIG77";
+        String dump = "2026-12-29 12:00:00\n"
+                + headerPayload + "\n\n"
+                + "\"worker-auth-1 Cookie: session=ghp_SYNTHCOOKIE1234567890; user=synmail@example.test; "
+                + "tenant=SYNTENANT66; next=https://syn-cb.example.test/done\" #21 prio=5 tid=0x00007f1000000001 nid=0x101 waiting for monitor entry\n"
+                + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
+                + "\tat com.example.order.AuthFilter.doFilter(AuthFilter.java:74)\n"
+                + "\t- waiting to lock <0x000000070000aa01> (a java.lang.Object)\n"
+                + "\t- locked <0x000000070000aa02> (a java.lang.Object)\n\n"
+                + "\"worker-auth-2 Authorization: OAuth oauth_token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzeW50aCJ9.SYNOAUTHJWT55, "
+                + "oauth_signature=SYNOAUTHSIG44 | Authorization: Bearer ghp_SYNTHBEARER9876543210 | "
+                + "https://syn-url.example.test/pay?api_key=SYNURLKEY33&token=SYNURLTOK22\" #22 prio=5 tid=0x00007f1000000002 nid=0x102 waiting for monitor entry\n"
+                + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
+                + "\tat com.example.order.AuthFilter.doFilter(AuthFilter.java:74)\n"
+                + "\t- waiting to lock <0x000000070000aa02> (a java.lang.Object)\n"
+                + "\t- locked <0x000000070000aa01> (a java.lang.Object)\n";
+
+        Path dumpFile = tmp.resolve("composite_order_dump.txt");
+        Files.writeString(dumpFile, dump, StandardCharsets.UTF_8);
+
+        List<String> allSyntheticMarkers = List.of(
+                "synuser@example.test", "synrealm", "SYNDIGKEY99", "SYNDIGRESP88",
+                "AKIAIOSFODNN7SYNTH99", "aws4_request", "x-amz-content-sha256", "SYNAWSSIG77",
+                "SYNTHCOOKIE1234567890", "synmail@example.test", "SYNTENANT66", "syn-cb.example.test",
+                "SYNOAUTHJWT55", "SYNOAUTHSIG44", "SYNTHBEARER9876543210",
+                "SYNURLKEY33", "SYNURLTOK22"
+        );
+
+        // 1. Positive arrival control: full CLI output with --no-redact
+        java.io.ByteArrayOutputStream unredOut = new java.io.ByteArrayOutputStream();
+        java.io.ByteArrayOutputStream errOut = new java.io.ByteArrayOutputStream();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "--no-redact", dumpFile.toString()},
+                new java.io.PrintStream(unredOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String unredactedFull = unredOut.toString(StandardCharsets.UTF_8);
+        for (String marker : allSyntheticMarkers) {
+            assertTrue(unredactedFull.contains(marker),
+                    "Positive arrival control failed in full CLI output for marker: " + marker);
+        }
+
+        // 2. Redacted full CLI output: zero marker leakage, zero half-replaced ']]' fragments, intact frames/line ranges
+        java.io.ByteArrayOutputStream redOut = new java.io.ByteArrayOutputStream();
+        errOut.reset();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", dumpFile.toString()},
+                new java.io.PrintStream(redOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String redactedFull = redOut.toString(StandardCharsets.UTF_8);
+        JstackReport fullReport = mapper.readValue(redactedFull, JstackReport.class);
+        assertTrue(fullReport.redacted());
+        assertFalse(fullReport.budgetExceeded());
+        assertTrue(validator.validate(fullReport, 12_288).isEmpty());
+        for (String marker : allSyntheticMarkers) {
+            assertFalse(redactedFull.contains(marker),
+                    "Redacted full CLI output leaked marker: " + marker);
+        }
+        assertFalse(redactedFull.contains("[REDACTED_SECRET]]"), "Dangling ']' after [REDACTED_SECRET]: " + redactedFull);
+        assertFalse(redactedFull.contains("[REDACTED_URL]]"), "Dangling ']' after [REDACTED_URL]: " + redactedFull);
+        assertFalse(redactedFull.contains("[REDACTED_EMAIL]]"), "Dangling ']' after [REDACTED_EMAIL]: " + redactedFull);
+        assertTrue(redactedFull.contains("com.example.order.AuthFilter.doFilter(AuthFilter.java:74)"),
+                "Legitimate Java frame must be preserved");
+        assertTrue(redactedFull.contains("\"raw_line_range\""), "Evidence raw_line_range must be preserved");
+
+        // 3. Compact BUDGET_EXCEEDED CLI bidirectional control
+        java.io.ByteArrayOutputStream compactUnredOut = new java.io.ByteArrayOutputStream();
+        errOut.reset();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "--no-redact", "--max-bytes", "1800", dumpFile.toString()},
+                new java.io.PrintStream(compactUnredOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String unredactedCompact = compactUnredOut.toString(StandardCharsets.UTF_8);
+        for (String marker : List.of("synuser@example.test", "SYNDIGRESP88", "AKIAIOSFODNN7SYNTH99", "SYNAWSSIG77")) {
+            assertTrue(unredactedCompact.contains(marker),
+                    "Positive arrival control failed in compact CLI output for marker: " + marker);
+        }
+
+        java.io.ByteArrayOutputStream compactRedOut = new java.io.ByteArrayOutputStream();
+        errOut.reset();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "--max-bytes", "1800", dumpFile.toString()},
+                new java.io.PrintStream(compactRedOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String redactedCompact = compactRedOut.toString(StandardCharsets.UTF_8);
+        JstackReport compactReport = mapper.readValue(redactedCompact, JstackReport.class);
+        assertTrue(compactReport.budgetExceeded());
+        assertTrue(validator.validate(compactReport, 1800).isEmpty());
+        for (String marker : allSyntheticMarkers) {
+            assertFalse(redactedCompact.contains(marker),
+                    "Redacted compact CLI output leaked marker: " + marker);
+        }
+        assertFalse(redactedCompact.contains("[REDACTED_SECRET]]"), "Dangling ']' in compact output: " + redactedCompact);
+    }
 }

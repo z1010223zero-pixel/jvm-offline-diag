@@ -470,4 +470,100 @@ class LockAnalyzerTest {
         assertEquals(2, controlReport.confirmedFacts().size(), "Distinct-tid control must detect both independent cycles");
         assertTrue(controlReport.refusals().isEmpty(), "Distinct-tid control must emit zero refusals");
     }
+
+    @Test
+    void conflictingThreadLockClaimIntersectsNormalThreadsSuppressesMonitorJucCycleAndTopNHolder(@TempDir Path tmp) throws Exception {
+        String normalAndCleanBlocks =
+                "\"norm-m1\" #11 prio=5 tid=0x00007f0000001001 nid=0x201 waiting for monitor entry\n"
+                + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
+                + "\tat com.example.Mon.a(Mon.java:10)\n"
+                + "\t- waiting to lock <0x0000000700001112> (a java.lang.Object)\n"
+                + "\t- locked <0x0000000700001111> (a java.lang.Object)\n\n"
+                + "\"norm-m2\" #12 prio=5 tid=0x00007f0000001002 nid=0x202 waiting for monitor entry\n"
+                + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
+                + "\tat com.example.Mon.b(Mon.java:20)\n"
+                + "\t- waiting to lock <0x0000000700001111> (a java.lang.Object)\n"
+                + "\t- locked <0x0000000700001112> (a java.lang.Object)\n\n"
+                + "\"norm-j1\" #13 prio=5 tid=0x00007f0000001003 nid=0x203 waiting on condition\n"
+                + "   java.lang.Thread.State: WAITING (parking)\n"
+                + "\tat jdk.internal.misc.Unsafe.park(java.base@17.0.21/Native Method)\n"
+                + "\t- parking to wait for  <0x0000000700002223> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)\n"
+                + "\tat java.util.concurrent.locks.LockSupport.park(java.base@17.0.21/LockSupport.java:211)\n"
+                + "\tat java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@17.0.21/AbstractQueuedSynchronizer.java:715)\n"
+                + "\tat java.util.concurrent.locks.ReentrantLock.lock(java.base@17.0.21/ReentrantLock.java:322)\n"
+                + "   Locked ownable synchronizers:\n"
+                + "\t- <0x0000000700002222> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)\n\n"
+                + "\"norm-j2\" #14 prio=5 tid=0x00007f0000001004 nid=0x204 waiting on condition\n"
+                + "   java.lang.Thread.State: WAITING (parking)\n"
+                + "\tat jdk.internal.misc.Unsafe.park(java.base@17.0.21/Native Method)\n"
+                + "\t- parking to wait for  <0x0000000700002222> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)\n"
+                + "\tat java.util.concurrent.locks.LockSupport.park(java.base@17.0.21/LockSupport.java:211)\n"
+                + "\tat java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire(java.base@17.0.21/AbstractQueuedSynchronizer.java:715)\n"
+                + "\tat java.util.concurrent.locks.ReentrantLock.lock(java.base@17.0.21/ReentrantLock.java:322)\n"
+                + "   Locked ownable synchronizers:\n"
+                + "\t- <0x0000000700002223> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)\n\n"
+                + "\"clean-x\" #15 prio=5 tid=0x00007f0000001005 nid=0x205 waiting for monitor entry\n"
+                + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
+                + "\tat com.example.Clean.x(Clean.java:10)\n"
+                + "\t- waiting to lock <0x0000000700003332> (a java.lang.Object)\n"
+                + "\t- locked <0x0000000700003331> (a java.lang.Object)\n\n"
+                + "\"clean-y\" #16 prio=5 tid=0x00007f0000001006 nid=0x206 waiting for monitor entry\n"
+                + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
+                + "\tat com.example.Clean.y(Clean.java:20)\n"
+                + "\t- waiting to lock <0x0000000700003331> (a java.lang.Object)\n"
+                + "\t- locked <0x0000000700003332> (a java.lang.Object)\n";
+
+        String conflictingOverlapBlocks =
+                "\"dup-1\" #21 prio=5 tid=0x00007f0000009999 nid=0x299 runnable\n"
+                + "   java.lang.Thread.State: RUNNABLE\n"
+                + "\tat com.example.Dup.run(Dup.java:10)\n"
+                + "\t- locked <0x0000000700001111> (a java.lang.Object)\n"
+                + "   Locked ownable synchronizers:\n"
+                + "\t- <0x0000000700002222> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)\n\n"
+                + "\"dup-2\" #22 prio=5 tid=0x00007f0000009999 nid=0x29a runnable\n"
+                + "   java.lang.Thread.State: RUNNABLE\n"
+                + "\tat com.example.Dup.other(Dup.java:20)\n\n";
+
+        String header = "2026-12-29 12:10:00\nFull thread dump OpenJDK 64-Bit Server VM (17.0.21):\n\n";
+
+        Path malformedFile = tmp.resolve("malformed_overlap.txt");
+        Files.writeString(malformedFile, header + conflictingOverlapBlocks + normalAndCleanBlocks, StandardCharsets.UTF_8);
+
+        JstackAnalyzer fullAnalyzer = new JstackAnalyzer(mapper);
+        JstackReport malformedReport = fullAnalyzer.analyze(List.of(malformedFile), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(malformedReport, 12_288).isEmpty());
+
+        assertTrue(malformedReport.refusals().stream().anyMatch(r -> "INSUFFICIENT_EVIDENCE".equals(r.code())),
+                "Duplicate tid must emit INSUFFICIENT_EVIDENCE refusal");
+
+        // Only the disjoint clean-x <-> clean-y cycle may be reported
+        assertEquals(1, malformedReport.confirmedFacts().size(),
+                "Intersecting monitor and JUC cycles must be suppressed when conflicting block also claims their locks");
+        assertTrue(malformedReport.confirmedFacts().get(0).summary().contains("clean-x")
+                && malformedReport.confirmedFacts().get(0).summary().contains("clean-y"));
+
+        // Top-N contention for 0x0000000700001111 must NOT attribute holder_thread to norm-m1 or dup-1
+        var overlapTop = malformedReport.summary().lockContentionTop().stream()
+                .filter(c -> "0x0000000700001111".equals(c.lockId()))
+                .findFirst().orElseThrow();
+        assertNull(overlapTop.holderThread(),
+                "Ambiguously claimed monitor lock must have null holderThread in summary.lock_contention_top");
+        var cleanTop = malformedReport.summary().lockContentionTop().stream()
+                .filter(c -> "0x0000000700003331".equals(c.lockId()))
+                .findFirst().orElseThrow();
+        assertEquals("clean-x", cleanTop.holderThread());
+
+        // Control: without conflicting overlap blocks, all 3 cycles & norm-m1 Top-N holder are detected
+        Path cleanControlFile = tmp.resolve("clean_control.txt");
+        Files.writeString(cleanControlFile, header + normalAndCleanBlocks, StandardCharsets.UTF_8);
+        JstackReport controlReport = fullAnalyzer.analyze(List.of(cleanControlFile), JstackAnalyzer.Options.defaults());
+        assertTrue(validator.validate(controlReport, 12_288).isEmpty());
+        assertTrue(controlReport.refusals().isEmpty());
+        assertEquals(3, controlReport.confirmedFacts().size(),
+                "Control without conflicting overlap must detect monitor, JUC, and disjoint clean cycles");
+        var controlTop = controlReport.summary().lockContentionTop().stream()
+                .filter(c -> "0x0000000700001111".equals(c.lockId()))
+                .findFirst().orElseThrow();
+        assertEquals("norm-m1", controlTop.holderThread());
+    }
 }
