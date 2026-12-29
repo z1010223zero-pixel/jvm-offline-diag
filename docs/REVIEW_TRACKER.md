@@ -27,6 +27,8 @@ This tracker records every review finding raised prior to and during implementat
 - **Audit 010 review SHA**: `4e68d2cdcae3f10e2e0cf8e1ef1d68e41592f5be` (`origin/dot-audit`, auditing `main@757ae32c122ba22bd0456d68fd6034cf08426235`, CI `#52318992218` — `DOT-009` verified within BT-01..BT-04 oracle scope)
 - **Audit 011 review SHA**: `da21d39910e572d014b550ee6e7023575aa52d85` (`origin/dot-audit`, auditing `main@98f5d0ca4b33b43bc72d88b5341d293a5ee2e014`, CI `#52326364203` — JDK 21 BT-05/BT-06 live capture verified; opened `DOT-010` P2)
 - **Audit 012 review SHA**: `d7677054970a4bf3ee5d7fecaa62d715b081ebbd` (`origin/dot-audit`, auditing `main@8e7a29b9d84587ff85f6fc9751c5665fc28e03e3`, CI `#52338599394` — `DOT-010` verified; all `DOT-001`..`DOT-010` verified & `#1`..`#5` closed)
+- **Audit 013 review SHA**: `a3ecfe8f5ab2420624095d9be31fc5cd27eaa637` (`origin/dot-audit`, auditing `main@ba5da49df0d271f8baa5227fa23d674f3e9d03a5`, CI `#52358805924` — JDK 21 redacted verification bundle upload & metadata verified within synthetic scope; zero new P1/P2 findings)
+- **Live Coding Agent E2E (`READY_FOR_REVIEW`)**: Executed `2026-12-29` against `main@ba5da49df0d271f8baa5227fa23d674f3e9d03a5` using `OpenCode 1.19.6` (`opencode/deepseek-v4.1-flash-free`) in an isolated blind workspace (`docs/AGENT_E2E_PROTOCOL.md`, `docs/evidence/agent-e2e-opencode-2026-12-29.json`, 7/7 cases passed with honest caveats documented; awaiting independent audit verification before unlocking Phase 2).
 - **Prior verified CI runs**:
   - `431d4190800e502d63c0ee7f6ed8177e658197c4`: CI `#52247277155` (`completed success`, 33s)
   - `5dbb67e2572bdb5eba5aa7e538950ed15a495f2c`: CI `#52249681264` (`completed success`, 29s)
@@ -42,6 +44,7 @@ This tracker records every review finding raised prior to and during implementat
   - `757ae32c122ba22bd0456d68fd6034cf08426235`: CI `#52318992218` (`completed success`, JDK 17 job `161808587023` + JDK 21 job `161808586335`)
   - `98f5d0ca4b33b43bc72d88b5341d293a5ee2e014`: CI `#52326364203` (`completed success`, JDK 17 job `161833837566` + JDK 21 job `161833837127`)
   - `8e7a29b9d84587ff85f6fc9751c5665fc28e03e3`: CI `#52338599394` (`completed success`, JDK 17 job `161875748497` + JDK 21 job `161875748035`)
+  - `ba5da49df0d271f8baa5227fa23d674f3e9d03a5`: CI `#52358805924` (`completed success`, JDK 17 job `161945108359` + JDK 21 job `161945109149`; artifact `jdk21-platform-thread-verification-bundle`, 15025 B)
 
 | ID | Severity | Requirement Summary | Fix Commit & Changed Files | Reproducible Verification Commands & Result | Untested Limitations | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |

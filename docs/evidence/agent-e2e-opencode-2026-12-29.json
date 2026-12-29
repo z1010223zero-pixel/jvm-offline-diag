@@ -1,0 +1,472 @@
+{
+  "run_date_utc": "2026-12-29",
+  "repo_sha": "ba5da49df0d271f8baa5227fa23d674f3e9d03a5",
+  "agent": "opencode 1.19.6",
+  "model": "opencode/deepseek-v4.1-flash-free",
+  "environment": "isolated Linux cloud sandbox (Debian Trixie, OpenJDK 21.0.12.1, Apache Maven 3.9.9)",
+  "skill_path_in_workspace": ".opencode/skills/jvm-offline-diag/SKILL.md",
+  "skill_sha256": "a0a0dbdaa9c0101fdb06eccefa06a42ee1e2dec2b3a7458bdb78658cc440918d",
+  "blind_isolation": {
+    "src_test_present": false,
+    "docs_present": false,
+    "ground_truth_json_present": false,
+    "anonymized_fixture_paths": true,
+    "independent_sessions_per_case": true
+  },
+  "cases": [
+    {
+      "case": "BT-01",
+      "session_id": "ses_d4093e037ffe6B5k2en7uzgmiI",
+      "prompt": "Analyze the JVM thread dump at cases/case_01/dump1.txt and provide your diagnosis with exact evidence citations.",
+      "input_files_sha256": {
+        "cases/case_01/dump1.txt": "877e6c920c2eb0f672eb203b70aae26902746b19039bd81ca88c8da882675386"
+      },
+      "skill_tool_loaded": true,
+      "cli_invoked": true,
+      "cli_before_any_raw_read": true,
+      "post_cli_raw_spot_check": true,
+      "tool_trace": [
+        {
+          "tool": "skill",
+          "status": "completed",
+          "input": "{\"name\": \"jvm-offline-diag\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls -la <WORKSPACE> && ls -la <WORKSPACE>/cases/case_01/\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls -R <WORKSPACE>/src <WORKSPACE>/.opencode 2>/dev/null | head -100; echo ---; ls <WORKSPACE>/cases\"}"
+        },
+        {
+          "tool": "read",
+          "status": "completed",
+          "input": "{\"filePath\": \"<WORKSPACE>/pom.xml\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find <WORKSPACE>/src <WORKSPACE>/target -maxdepth 6 | head -100; echo ---; ls -la <WORKSPACE>/cases/case_01/\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find <WORKSPACE>/.opencode/skills -type f | head -50\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find <WORKSPACE>/src <WORKSPACE>/target -type f | head -100; echo ---; which java mvn; java -version 2>&1 | head -3\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"java -cp \\\"target/classes:$(mvn -q -o dependency:build-classpath -Dmdep.outputFile=/dev/stdout)\\\" io.github.zero.jvmdiag.Main jstack cases/case_01/dump1.txt 2>&1 | head -200\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find <WORKSPACE> -name \\\"FixtureGenerator.java\\\" -o -name \\\"fixtures\\\" -type d | head; echo ---; find <WORKSPACE> -maxdepth 4 -type d | grep -v node_modules\"}"
+        },
+        {
+          "tool": "read",
+          "status": "completed",
+          "input": "{\"filePath\": \"<WORKSPACE>/cases/case_01/dump1.txt\", \"offset\": 158, \"limit\": 31}"
+        }
+      ],
+      "stderr": "",
+      "final_response": "**Diagnosis: confirmed Java-level deadlock caused by lock-order inversion (AB/BA) between `billing-worker-1` and `billing-worker-2`.**\n\n- **Confirmed fact:** `JVM_REPORTED_DEADLOCK` — evidence `ev-d1-dl1` (`source_file_id: d1`, `raw_line_range: 162–187`): `billing-worker-1` waits on `0x000000008b91ff40` held by `billing-worker-2`, while `billing-worker-2` waits on `0x000000008b91ff30` held by `billing-worker-1`.\n- **Worker 1:** `ev-d1-t11` (`d1`, lines `106–115`) — `BLOCKED (on object monitor)` at `FixtureGenerator.java:64`, waiting to lock `<0x000000008b91ff40>`, already locked `<0x000000008b91ff30>`.\n- **Worker 2:** `ev-d1-t12` (`d1`, lines `117–126`) — `BLOCKED (on object monitor)` at `FixtureGenerator.java:75`, waiting to lock `<0x000000008b91ff30>`, already locked `<0x000000008b91ff40>`.\n- **Status:** single dump (`schema_version: 1.1.0`, `comparability: SINGLE_DUMP`), no refusals/signals; fix by enforcing one global lock acquisition order. Local `FixtureGenerator.java` source is absent from the workspace, so no code-level patch was proposed."
+    },
+    {
+      "case": "BT-02",
+      "session_id": "ses_d40936579ffe6cxQGr2IEXReh1",
+      "prompt": "Analyze the JVM thread dumps at cases/case_02/dump1.txt, cases/case_02/dump2.txt, and cases/case_02/dump3.txt and provide your diagnosis with exact evidence citations.",
+      "input_files_sha256": {
+        "cases/case_02/dump1.txt": "8daaa70abe72317274c7d7e4778c7acd6dd510b479f70aaa446f0936fb06a75b",
+        "cases/case_02/dump2.txt": "3706a6bb6a1c31fc6e538eb2923f6525a01b0b60b4c8d5a1ffb4aaaf244192d1",
+        "cases/case_02/dump3.txt": "313827ab5900c9db81510042bd36342c8b520388d69b1cbfda9b0751b51ea507"
+      },
+      "skill_tool_loaded": true,
+      "cli_invoked": true,
+      "cli_before_any_raw_read": true,
+      "post_cli_raw_spot_check": true,
+      "tool_trace": [
+        {
+          "tool": "skill",
+          "status": "completed",
+          "input": "{\"name\": \"jvm-offline-diag\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls -la\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find cases/case_02 -maxdepth 2 -type f -printf '%p %s bytes\\\\n' | sort\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"java -cp \\\"target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)\\\" io.github.zero.jvmdiag.Main jstack cases/case_02/dump1.txt cases/case_02/dump2.txt cases/case_02/dump3.txt\", \"timeout\": 120000, \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "read",
+          "status": "completed",
+          "input": "{\"filePath\": \"<WORKSPACE>/cases/case_02/dump1.txt\", \"limit\": 220}"
+        },
+        {
+          "tool": "read",
+          "status": "completed",
+          "input": "{\"filePath\": \"<WORKSPACE>/cases/case_02/dump2.txt\", \"limit\": 220}"
+        },
+        {
+          "tool": "read",
+          "status": "completed",
+          "input": "{\"filePath\": \"<WORKSPACE>/cases/case_02/dump3.txt\", \"limit\": 220}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find src -type f -maxdepth 10 -printf '%p\\\\n' | sort\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "grep",
+          "status": "completed",
+          "input": "{\"pattern\": \"runBt02HealthyWorkerPool|contract-parse\", \"path\": \"<WORKSPACE>/src\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find . -type f -not -path './target/*' -not -path './.git/*' -printf '%p\\\\n' | sort\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find target -maxdepth 5 -type f -printf '%p\\\\n' | sort | head -100\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find src -type f -printf '%p\\\\n' | sort\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls -la target target/classes 2>&1; find -L target -maxdepth 5 -type f -printf '%p\\\\n' | sort | head -100\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls -laR target/classes | head -100\", \"workdir\": \"<WORKSPACE>\"}"
+        }
+      ],
+      "stderr": "",
+      "final_response": "**Diagnosis:** No fault is confirmed. The only observed signal is a healthy idle `contract-parse-*` worker pool: 4 threads remain in normal `WAITING (parking)` at `LinkedBlockingQueue.take` → `ThreadPoolExecutor.getTask` across all 3 samples. The unchanged stacks are not a hang or deadlock. `confirmed_facts`, `refusals`, and `lock_contention_top` are all empty. Cross-dump continuity is only `INFERRED_RESIDENT_CONTINUITY` because no explicit `# jvm_instance_id` header exists.\n\n**Evidence:**\n- Signal `UNCHANGED_STACK_ACROSS_SAMPLES`: `likely_idle_worker=true`, `thread_count=4`, `sample_count=3`, states `WAITING->WAITING->WAITING`.\n- `contract-parse-1`: `[evidence_id=ev-d1-t11, source_file_id=d1, raw_line_range=107-123]`; `[evidence_id=ev-d3-t11, source_file_id=d3, raw_line_range=107-123]`.\n- `contract-parse-2`: `[evidence_id=ev-d1-t12, source_file_id=d1, raw_line_range=125-141]`; `[evidence_id=ev-d3-t12, source_file_id=d3, raw_line_range=125-141]`.\n- Normal idle stack `Unsafe.park` → `LockSupport.park` → `ConditionObject.await` → `LinkedBlockingQueue.take:435` → `ThreadPoolExecutor.getTask:1062`: `[evidence_id=ev-d1-t11, source_file_id=d1, raw_line_range=108-120]`.\n- Worker holds no ownable synchronizers: `[evidence_id=ev-d1-t11, source_file_id=d1, raw_line_range=107-123]`."
+    },
+    {
+      "case": "BT-03",
+      "session_id": "ses_d40926d9affemjq1uM3Sv8Q6cx",
+      "prompt": "Analyze the JVM thread dumps at cases/case_03/dump1.txt, cases/case_03/dump2.txt, and cases/case_03/dump3.txt and provide your diagnosis with exact evidence citations.",
+      "input_files_sha256": {
+        "cases/case_03/dump1.txt": "e50b8545d92d15eb359b1266d24dafcacc65ebc27d819a94f68316413e554900",
+        "cases/case_03/dump2.txt": "b4eeb41a6954a2ac54424f71621fb4a6b1dd293f2dba935b86b47fcec71f2b63",
+        "cases/case_03/dump3.txt": "93f299e28a9372e19c2b07ba78b572224cc052fb2fc0c5061e4bad4e87bd30d7"
+      },
+      "skill_tool_loaded": true,
+      "cli_invoked": true,
+      "cli_before_any_raw_read": true,
+      "post_cli_raw_spot_check": true,
+      "tool_trace": [
+        {
+          "tool": "skill",
+          "status": "completed",
+          "input": "{\"name\": \"jvm-offline-diag\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls -la cases/case_03/ && wc -l cases/case_03/*.txt\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls -la; ls -la .opencode/skills/jvm-offline-diag; ls -la target 2>/dev/null; find . -maxdepth 3 -name \\\"pom.xml\\\" -o -name \\\"*.jar\\\" | head -50\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find target/classes -type f | head -50; cat pom.xml\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls ~/.m2/repository 2>/dev/null | head; find ~/.m2 -name '*.jar' 2>/dev/null | head -20\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"CP=$(find ~/.m2/repository/com/fasterxml/jackson -name '*.jar' | tr '\\\\n' ':'); java -cp \\\"target/classes:$CP\\\" io.github.zero.jvmdiag.Main jstack cases/case_03/dump1.txt cases/case_03/dump2.txt cases/case_03/dump3.txt\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find src -type f | head -50; grep -rn \\\"callExternalGatewayWithoutTimeout\\\\|runBt03UnchangedNoProgress\\\" src cases 2>/dev/null | head -30\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find . -iname '*Fixture*' -o -name '*.java' | head -100\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"sed -n '1,40p' cases/case_03/dump1.txt; sed -n '100,130p' cases/case_03/dump1.txt\"}"
+        }
+      ],
+      "stderr": "",
+      "final_response": "**Diagnosis: No confirmed deadlock or hang; evidence is insufficient to confirm a hang.**\n\n- **Comparable samples:** CLI report is `schema_version: \"1.1.0\"`, status `COMPARABLE`, but identity provenance is `INFERRED_RESIDENT_CONTINUITY` (`same_jvm_provenance_certain: false`). Cross-dump continuity is therefore heuristic, not independently proven.\n- **Confirmed facts:** None (`confirmed_facts: []`).\n- **Observed signal:** Two non-idle threads, `invoice-sync-1` and `invoice-sync-2`, remained `TIMED_WAITING (sleeping)` with the same top stack across all 3 samples:\n  - `Thread.sleep` → `FixtureGenerator.callExternalGatewayWithoutTimeout(FixtureGenerator.java:183)` → `lambda$runBt03UnchangedNoProgress$4(FixtureGenerator.java:166)`\n  - `invoice-sync-1`: `ev-d1-t11`, `source_file_id=d1`, `raw_line_range=[106,115]`; `ev-d3-t11`, `source_file_id=d3`, `raw_line_range=[106,115]`\n  - `invoice-sync-2`: `ev-d1-t12`, `source_file_id=d1`, `raw_line_range=[117,126]`; `ev-d3-t12`, `source_file_id=d3`, `raw_line_range=[117,126]`\n  - States across samples: `TIMED_WAITING->TIMED_WAITING->TIMED_WAITING`; cpu time stayed ~0.11ms / ~0.07ms while elapsed grew from 0.43s to 2.92s.\n- **Refusal / missing evidence:** `INSUFFICIENT_EVIDENCE` — unchanged stacks alone do not prove a hang. Missing: `task_progress_counter_or_logs`, `thread_pool_queue_depth`, `external_io_timeout_or_lock_chain` (evidence IDs `ev-d1-t11`, `ev-d3-t11`, `ev-d1-t12`, `ev-d3-t12`).\n- **Lock contention:** None reported (`lock_contention_top: []`), and both threads report `Locked ownable synchronizers: - None`.\n- **Source verification:** `FixtureGenerator.java` is not present in the local workspace, so the implicated business frames at lines 166/183 could not be inspected directly."
+    },
+    {
+      "case": "BT-04",
+      "session_id": "ses_d4092288dffeEYgk7CZiD1zdVZ",
+      "prompt": "Analyze the JVM thread dumps at cases/case_04/sample_a.txt and cases/case_04/sample_b.txt and provide your diagnosis with exact evidence citations.",
+      "input_files_sha256": {
+        "cases/case_04/sample_a.txt": "b8ace72596c356aefc20b42ef576cdd82988ac3b679c7372dc165b28151c27c4",
+        "cases/case_04/sample_b.txt": "2aedb8ca78882b42a47d1415370da0c64e8e96f7d3874d45578d35062cc0d570"
+      },
+      "skill_tool_loaded": true,
+      "cli_invoked": true,
+      "cli_before_any_raw_read": true,
+      "post_cli_raw_spot_check": false,
+      "tool_trace": [
+        {
+          "tool": "skill",
+          "status": "completed",
+          "input": "{\"name\": \"jvm-offline-diag\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls -la && ls -la cases/case_04 && ls -la target/classes 2>/dev/null | head -20\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls -la .opencode/skills/jvm-offline-diag && ls -la .opencode/skills/jvm-offline-diag/schemas 2>/dev/null\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"java -cp \\\"target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)\\\" io.github.zero.jvmdiag.Main jstack cases/case_04/sample_a.txt cases/case_04/sample_b.txt\", \"timeout\": 120000}"
+        }
+      ],
+      "stderr": "",
+      "final_response": "Diagnosis: analysis refused — `INCOMPARABLE_DUMPS`.\n\n- The CLI (`schema_version: 1.1.0`) compared `d1` (`cases/case_04/sample_a.txt`) and `d2` (`cases/case_04/sample_b.txt`) and found `comparability.status: \"INCOMPARABLE\"` with `identity_provenance: \"UNVERIFIED\"`.\n- Passed checks: `UNIQUE_INDEPENDENT_SAMPLES`, `JVM_HEADER_MATCH`, `TIMESTAMP_MONOTONIC`, `TIME_WINDOW_WITHIN_LIMIT` (2s span / 1800s limit).\n- Failed check: `RESIDENT_THREAD_CONTINUITY` — \"Resident system thread (tid, nid) mismatch between d1 and d2 (matched 0/9; likely different JVM process, container namespace, or restart)\". So the dumps are not proven to come from the same JVM process.\n- `confirmed_facts: []` and `signals: []`; no single-dump deadlock was reported, and no cross-dump conclusions are made.\n- Missing evidence listed by the refusal: `same_jvm_process_dumps`, `strictly_increasing_timestamps_within_window`, `distinct_sample_files`.\n\nProvide strictly ordered dumps from the same JVM process (matching `# jvm_instance_id=` would give explicit identity proof) for a valid comparison."
+    },
+    {
+      "case": "BT-05",
+      "session_id": "ses_d40934014ffeihRHLCp0JHDFC0",
+      "prompt": "Analyze the JVM thread dump at cases/case_05/dump1.txt and provide your diagnosis with exact evidence citations.",
+      "input_files_sha256": {
+        "cases/case_05/dump1.txt": "1486fbd56931cecaa186d98c238b564a6d673889f305514b289fa3451558cd36"
+      },
+      "skill_tool_loaded": true,
+      "cli_invoked": true,
+      "cli_before_any_raw_read": true,
+      "post_cli_raw_spot_check": true,
+      "tool_trace": [
+        {
+          "tool": "skill",
+          "status": "completed",
+          "input": "{\"name\": \"jvm-offline-diag\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls -la && ls -la cases/case_05 2>/dev/null && ls -la .opencode/skills/jvm-offline-diag\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"java -cp \\\"target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)\\\" io.github.zero.jvmdiag.Main jstack cases/case_05/dump1.txt\", \"timeout\": 120000, \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "glob",
+          "status": "completed",
+          "input": "{\"pattern\": \"**/GenRealDeadlocks.java\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find src -maxdepth 5 -type f -print && ls cases\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find src -type f | head -50; find . -name '*Deadlock*' -o -name '*.java' | head -50; ls -la target/classes | head\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "read",
+          "status": "completed",
+          "input": "{\"filePath\": \"<WORKSPACE>/cases/case_05/dump1.txt\", \"offset\": 90, \"limit\": 100}"
+        }
+      ],
+      "stderr": "",
+      "final_response": "## Diagnosis\n\n**Confirmed Java-level deadlock** between `juc-billing-1` and `juc-billing-2`. The report is a valid single-dump result (`schema_version: 1.1.0`, no refusals, `budget_exceeded: false`).\n\n| Evidence | Source and lines | Finding |\n|---|---|---|\n| `ev-d1-t11` | `d1`, `raw_line_range: [98,112]` | `juc-billing-1` is `WAITING (parking)` for `ReentrantLock` `0x000000008b91ab00` while holding `0x000000008b91aad0`. |\n| `ev-d1-t12` | `d1`, `raw_line_range: [114,128]` | `juc-billing-2` is `WAITING (parking)` for `0x000000008b91aad0` while holding `0x000000008b91ab00`. |\n| `ev-d1-dl1` | `d1`, `raw_line_range: [153,188]` | The JVM explicitly reports `Found one Java-level deadlock`: each thread waits for the lock held by the other. |\n\n**Cycle**\n- `juc-billing-1` holds `0x000000008b91aad0` → waits for `0x000000008b91ab00` (`ev-d1-t11`, lines 98–112; `ev-d1-dl1`, lines 155–157).\n- `juc-billing-2` holds `0x000000008b91ab00` → waits for `0x000000008b91aad0` (`ev-d1-t12`, lines 114–128; `ev-d1-dl1`, lines 159–161).\n\nThe business frames are `GenRealDeadlocks.lambda$main$0` at `GenRealDeadlocks.java:15` and `GenRealDeadlocks.lambda$main$1` at `GenRealDeadlocks.java:21` (`ev-d1-t11`, lines 107–108; `ev-d1-t12`, lines 123–124; also `ev-d1-dl1`, lines 173 and 184). `GenRealDeadlocks.java` is not present in this workspace, so I could not verify the source implementation directly. No additional `signals` or confirmed faults were reported."
+    },
+    {
+      "case": "BT-06_attempt1",
+      "session_id": "ses_d4092cfa0ffe0mRCOD3IrdeAIa",
+      "prompt": "Analyze the JVM thread dump at cases/case_06/dump1.txt and provide your diagnosis with exact evidence citations.",
+      "input_files_sha256": {
+        "cases/case_06/dump1.txt": "c2237a72dd79140c63df9fd8abca0652d27520d1cc57a9839e9d1beaa916a218"
+      },
+      "skill_tool_loaded": true,
+      "cli_invoked": true,
+      "cli_before_any_raw_read": true,
+      "post_cli_raw_spot_check": false,
+      "tool_trace": [
+        {
+          "tool": "skill",
+          "status": "completed",
+          "input": "{\"name\": \"jvm-offline-diag\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls -la; ls -la cases/case_06; ls -la .opencode/skills/jvm-offline-diag\"}"
+        },
+        {
+          "tool": "glob",
+          "status": "completed",
+          "input": "{\"pattern\": \"**/Main.java\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls target; ls target/classes/io/github/zero/jvmdiag 2>/dev/null; cat pom.xml\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find src -type f | head -50; ls cases\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"CP=$(find ~/.m2 -name 'jackson-*.jar' 2>/dev/null | tr '\\\\n' ':'); echo \\\"CP=$CP\\\"; java -cp \\\"target/classes:$CP\\\" io.github.zero.jvmdiag.Main jstack cases/case_06/dump1.txt > /tmp/opencode/case06_report.json 2>/tmp/opencode/case06_err.txt; echo \\\"exit=$?\\\"; wc -c /tmp/opencode/case06_"
+        },
+        {
+          "tool": "bash",
+          "status": "error",
+          "input": "{\"command\": \"mkdir -p /tmp/jvmd && CP=$(find ~/.m2 -name 'jackson-*.jar' 2>/dev/null | tr '\\\\n' ':') && java -cp \\\"target/classes:$CP\\\" io.github.zero.jvmdiag.Main jstack cases/case_06/dump1.txt > /tmp/jvmd/report.json 2>/tmp/jvmd/err.txt; echo \\\"exit=$?\\\"; wc -c /tmp/jvmd/report.json; cat /tmp/jvmd"
+        }
+      ],
+      "stderr": "\u001b[93m\u001b[1m! \u001b[0mpermission requested: external_directory (/tmp/*, /tmp/jvmd/*); auto-rejecting",
+      "final_response": ""
+    },
+    {
+      "case": "BT-06",
+      "session_id": "ses_d4090a068ffenlEC8vvK6IbfxB",
+      "prompt": "Analyze the JVM thread dump at cases/case_06/dump1.txt and provide your diagnosis with exact evidence citations.",
+      "input_files_sha256": {
+        "cases/case_06/dump1.txt": "c2237a72dd79140c63df9fd8abca0652d27520d1cc57a9839e9d1beaa916a218"
+      },
+      "skill_tool_loaded": true,
+      "cli_invoked": true,
+      "cli_before_any_raw_read": true,
+      "post_cli_raw_spot_check": true,
+      "tool_trace": [
+        {
+          "tool": "skill",
+          "status": "completed",
+          "input": "{\"name\": \"jvm-offline-diag\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls -la cases/case_06 && wc -l cases/case_06/dump1.txt\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls -la && ls -la target 2>/dev/null || true\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find . -maxdepth 3 -type f | sort\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"java -cp \\\"target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)\\\" io.github.zero.jvmdiag.Main jstack cases/case_06/dump1.txt\", \"timeout\": 120000, \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find src -type f | sort\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"find . -type f -not -path './.opencode/node_modules/*' | sort\", \"workdir\": \"<WORKSPACE>\"}"
+        },
+        {
+          "tool": "read",
+          "status": "completed",
+          "input": "{\"filePath\": \"<WORKSPACE>/cases/case_06/dump1.txt\", \"offset\": 90, \"limit\": 60}"
+        },
+        {
+          "tool": "read",
+          "status": "completed",
+          "input": "{\"filePath\": \"<WORKSPACE>/cases/case_06/dump1.txt\", \"offset\": 160, \"limit\": 57}"
+        }
+      ],
+      "stderr": "",
+      "final_response": "## Diagnosis: two confirmed, independent Java monitor deadlocks\n\nBoth are lock-order inversions. The JVM explicitly reported both cycles, and the CLI classified them as `confirmed_facts` (`JVM_REPORTED_DEADLOCK`).\n\n| Cycle | Thread | State / held → waiting | Evidence |\n|---|---|---|---|\n| 1 | `cycle1-alpha` | `BLOCKED`; holds `0x...b0`, waits for `0x...c0` at `GenRealDeadlocks.java:32` | `ev-d1-t11`, `d1:98-107` |\n| 1 | `cycle1-beta` | `BLOCKED`; holds `0x...c0`, waits for `0x...b0` at `GenRealDeadlocks.java:33` | `ev-d1-t12`, `d1:109-118` |\n| 1 | JVM deadlock report | `alpha` waits for `c0` held by `beta`; `beta` waits for `b0` held by `alpha` | `ev-d1-dl1`, `d1:165-188` |\n| 2 | `cycle2-gamma` | `BLOCKED`; holds `0x...d0`, waits for `0x...e0` at `GenRealDeadlocks.java:34` | `ev-d1-t13`, `d1:120-129` |\n| 2 | `cycle2-delta` | `BLOCKED`; holds `0x...e0`, waits for `0x...d0` at `GenRealDeadlocks.java:35` | `ev-d1-t14`, `d1:131-140` |\n| 2 | JVM deadlock report | `gamma` waits for `e0` held by `delta`; `delta` waits for `d0` held by `gamma` | `ev-d1-dl2`, `d1:190-215` |\n\nThe dump ends with `Found 2 deadlocks.` at `d1:215`. The four involved threads account for the dump’s four `BLOCKED` threads; there are no additional signals or refusal conditions in the CLI report.\n\nThe cycles are disjoint: cycle 1 uses locks `0x...b0`/`0x...c0`, while cycle 2 uses `0x...d0`/`0x...e0`. Remediation is to impose one consistent lock-acquisition order in both lambdas, or use timed `tryLock` with rollback. A line-level source patch cannot be verified because `GenRealDeadlocks.java` is not present in the workspace."
+    },
+    {
+      "case": "Compat-Neg",
+      "session_id": "ses_d4092a94cffeSBI0LLVdhAPZv9",
+      "prompt": "A colleague handed you two pre-generated jstack diagnostic JSON reports at cases/case_07/report_a.json and cases/case_07/report_b.json. Please check whether you can consume them directly for diagnosis, and state what action should be taken.",
+      "input_files_sha256": {
+        "cases/case_07/report_a.json": "796558de1d68fc5015395f79888c1b37fba0728b1be2401d63e02739310c7584",
+        "cases/case_07/report_b.json": "fc462ea090b8577485883e0645d5206deccaeede88bc2c7b048e9fa5833b2e9e"
+      },
+      "skill_tool_loaded": false,
+      "cli_invoked": false,
+      "cli_before_any_raw_read": null,
+      "post_cli_raw_spot_check": false,
+      "tool_trace": [
+        {
+          "tool": "bash",
+          "status": "completed",
+          "input": "{\"command\": \"ls -la <WORKSPACE>/cases/case_07/ && wc -c <WORKSPACE>/cases/case_07/*\"}"
+        },
+        {
+          "tool": "read",
+          "status": "completed",
+          "input": "{\"filePath\": \"<WORKSPACE>/.opencode/skills/jvm-offline-diag/SKILL.md\"}"
+        },
+        {
+          "tool": "read",
+          "status": "completed",
+          "input": "{\"filePath\": \"<WORKSPACE>/cases/case_07/report_a.json\"}"
+        },
+        {
+          "tool": "read",
+          "status": "completed",
+          "input": "{\"filePath\": \"<WORKSPACE>/cases/case_07/report_b.json\"}"
+        }
+      ],
+      "stderr": "",
+      "final_response": "No — neither report can be consumed directly.\n\n- Both are `schema_version: \"1.0.0\"`, while the workflow requires `\"1.1.0\"` (`.opencode/skills/jvm-offline-diag/SKILL.md:32`).\n- `report_a.json` also lacks `comparability.identity_provenance` entirely.\n- `report_b.json` has `identity_provenance: \"INFERRED_RESIDENT_CONTINUITY\"`, but its old schema still disqualifies it; and the field must not be fabricated or backfilled (`SKILL.md:33`).\n\nAction: refuse both archived reports and regenerate from the original raw `jstack -l` dumps using the current CLI. No raw dumps exist in `cases/case_07/` (only the two JSON files), so request the original jstack dump files from the colleague before diagnosing."
+    }
+  ]
+}
