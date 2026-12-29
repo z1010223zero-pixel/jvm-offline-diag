@@ -263,3 +263,10 @@ JDK21 冒烟门槛实质推进；全量真值和 live Skill 未通过，Phase 2/
 
 - **DOT-013 · P2 · PARTIAL（接近原结构门槛）**：verify_agent_e2e_receipt.py:135–148,922–933 独立制品/Compat摘要参数或文件校验，358–404 以成功且匹配stdout的CLI事件定序，406–446 真实读类型/外部兼容样本摘要检查；新增804–859五个反例，另有合格否定正控。前轮已列缺口实质改善。仅剩原“读到独立固定负例”契约的一处关联：414–436 分开判断输入列表存在正确摘要与任一输入文件被读取，多输入时尚未绑定同一条目。最小修复限定唯一Compat fixture或将同一规范化路径、摘要和读取事件关联，补两输入错配负例。非真实诊断误判；不扩展为全工具语义或防伪造系统。预检不代替真实导出、当前制品与独立语义审核。
 - #1–7 CLOSED，DOT001–012原限定VERIFIED。未新增真实Agent会话或刷新回执，仍AUTHOR-RUN / PARTIAL，Phase2/发布未批准。仅维护独立审计文档。
+
+## 审核记录 023 · 2026-12-29 20:10（UTC+8）
+
+审核对象：[main@6aafe1f](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/6aafe1fb871ca40ecb3b55cf9efc4f717c148217)，完整 SHA `6aafe1fb871ca40ecb3b55cf9efc4f717c148217`；独立模型 GPT-6.2 Astra Ultra。相对上轮向前2、落后0，3文件；基础保护与审计链一致。[CI 52508660811/JDK17 job162448531584](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52508660811/job/162448531584) 与 [JDK21 job162448530908](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52508660811/job/162448530908) 各53/53、零失败/跳过、脱敏6/6、9/12输入、12/12与18/18变异及TDA通过；artifact18138593501 15007B sha256:493fdc95bb40a71f452504f79e1ea82b60036e79d27a316bce00ce7dae36476b（日志，未解包）。JDK17 CI回执预检2正+19负通过，未独立执行脚本。
+
+- **DOT-013 · P2 · VERIFIED（有限结构预检及结构化read路径）**：verify_agent_e2e_receipt.py:424–442将独立固定摘要选出的路径与结构化read事件的规范化全路径等值绑定；880–895补两输入错读M19，CI按预期拒绝。在此前独立制品/输入、成功调用顺序、有限因果与合法否定正控的基础上，原具体错配验收闭合。445–453 Bash分支仍为命令文本启发式匹配，不能证明任意shell精确读取同一文件（例如目录后缀歧义）。因此真实Compat终验优先采用结构化read并核对真实事件；若采用Bash，必须独立核对实际目标与完整读取回执，不单凭预检通过。明确不将其宣传为完整shell解析、防伪造证明或语义裁判，不再围绕任意shell边缘扩展本项。
+- #1–7 CLOSED、DOT001–013在各自限定范围VERIFIED。仍无当前制品真实Agent刷新回执，旧结果保持AUTHOR-RUN / PARTIAL；独立真实provider discovery、CLI与逐结论证据核验、Phase2及发布待验。仅维护独立审计文档。
