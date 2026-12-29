@@ -420,4 +420,120 @@ class RedactionCompletenessTest {
         }
         assertFalse(redactedCompact.contains("[REDACTED_SECRET]]"), "Dangling ']' in compact output: " + redactedCompact);
     }
+
+    @Test
+    void quotedAndMultiMemberCookieAndSetCookieRedactedPreservingAdjacentNormalContent(@TempDir Path tmp) throws Exception {
+        String headerPayload =
+                "Full thread dump OpenJDK 64-Bit Server VM (17.0.21) "
+                        + "Cookie: session=\"SYNCK_Q1\"; user=SYNCK_U1; next=\"SYNCK_Q2\" | health=nominal | "
+                        + "Set-Cookie: sid=\"SYNSC_Q1\"; Path=/api; Expires=Wed, 29 Dec 2026 12:00:00 GMT; "
+                        + "HttpOnly; Secure; tenant='SYNSC_T1' adjStatus=ok";
+        String dump = "2026-12-29 13:00:00\n"
+                + headerPayload + "\n\n"
+                + "\"worker-ck-1 Cookie: a='SYNCK_SQ1'; role=SYNCK_R1; extra='SYNCK_SQ2' keepTag=alpha\" "
+                + "#31 prio=5 tid=0x00007f2000000001 nid=0x301 waiting for monitor entry\n"
+                + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
+                + "\tat com.example.web.SessionFilter.apply(SessionFilter.java:88)\n"
+                + "\t- waiting to lock <0x000000070000cc01> (a java.lang.Object)\n"
+                + "\t- locked <0x000000070000cc02> (a java.lang.Object)\n\n"
+                + "\"worker-ck-2 Set-Cookie: auth='SYNSC_SQ2'; Domain=syn.example.test; SameSite=Strict; "
+                + "csrf=SYNSC_CSRF2 | keepTag=beta\" #32 prio=5 tid=0x00007f2000000002 nid=0x302 waiting for monitor entry\n"
+                + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
+                + "\tat com.example.web.SessionFilter.apply(SessionFilter.java:88)\n"
+                + "\t- waiting to lock <0x000000070000cc02> (a java.lang.Object)\n"
+                + "\t- locked <0x000000070000cc01> (a java.lang.Object)\n\n"
+                + "Found one Java-level deadlock:\n"
+                + "=============================\n"
+                + "\"worker-ck-1 Cookie: a='SYNCK_SQ1'; role=SYNCK_R1; extra='SYNCK_SQ2' keepTag=alpha\":\n"
+                + "  waiting to lock monitor 0x00007f000001 (object 0x000000070000cc01, a java.lang.Object),\n"
+                + "  which is held by \"worker-ck-2 Set-Cookie: auth='SYNSC_SQ2'; Domain=syn.example.test; SameSite=Strict; csrf=SYNSC_CSRF2 | keepTag=beta\"\n"
+                + "  Cookie: esc=\\\"SYNCK_ESCQ1\\\"; quoted=\"SYNCK_BODYQ1\"; tail=SYNCK_TAIL1 | bodyKeep=yes\n"
+                + "\"worker-ck-2 Set-Cookie: auth='SYNSC_SQ2'; Domain=syn.example.test; SameSite=Strict; csrf=SYNSC_CSRF2 | keepTag=beta\":\n"
+                + "  waiting to lock monitor 0x00007f000002 (object 0x000000070000cc02, a java.lang.Object),\n"
+                + "  which is held by \"worker-ck-1 Cookie: a='SYNCK_SQ1'; role=SYNCK_R1; extra='SYNCK_SQ2' keepTag=alpha\"\n\n"
+                + "Found 1 deadlock.\n";
+
+        Path dumpFile = tmp.resolve("quoted_cookie_dump.txt");
+        Files.writeString(dumpFile, dump, StandardCharsets.UTF_8);
+
+        List<String> allCookieMarkers = List.of(
+                "SYNCK_Q1", "SYNCK_U1", "SYNCK_Q2",
+                "SYNSC_Q1", "SYNSC_T1",
+                "SYNCK_SQ1", "SYNCK_R1", "SYNCK_SQ2",
+                "SYNSC_SQ2", "syn.example.test", "SYNSC_CSRF2",
+                "SYNCK_ESCQ1", "SYNCK_BODYQ1", "SYNCK_TAIL1"
+        );
+        List<String> headerCookieMarkers = List.of("SYNCK_Q1", "SYNCK_U1", "SYNCK_Q2", "SYNSC_Q1", "SYNSC_T1");
+
+        // 1. Positive arrival control: full CLI output with --no-redact
+        java.io.ByteArrayOutputStream unredOut = new java.io.ByteArrayOutputStream();
+        java.io.ByteArrayOutputStream errOut = new java.io.ByteArrayOutputStream();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "--no-redact", dumpFile.toString()},
+                new java.io.PrintStream(unredOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String unredactedFull = unredOut.toString(StandardCharsets.UTF_8);
+        for (String marker : allCookieMarkers) {
+            assertTrue(unredactedFull.contains(marker),
+                    "Positive arrival control failed in full CLI output for cookie marker: " + marker);
+        }
+
+        // 2. Redacted full CLI output: zero marker leakage, adjacent normal content preserved
+        java.io.ByteArrayOutputStream redOut = new java.io.ByteArrayOutputStream();
+        errOut.reset();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", dumpFile.toString()},
+                new java.io.PrintStream(redOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String redactedFull = redOut.toString(StandardCharsets.UTF_8);
+        JstackReport fullReport = mapper.readValue(redactedFull, JstackReport.class);
+        assertTrue(fullReport.redacted());
+        assertFalse(fullReport.budgetExceeded());
+        assertTrue(validator.validate(fullReport, 12_288).isEmpty());
+        for (String marker : allCookieMarkers) {
+            assertFalse(redactedFull.contains(marker),
+                    "Redacted full CLI output leaked cookie marker: " + marker);
+        }
+        assertFalse(redactedFull.contains("[REDACTED_SECRET]]"), "Dangling ']' in full output");
+        assertTrue(redactedFull.contains("health=nominal"), "Adjacent header content 'health=nominal' must be preserved");
+        assertTrue(redactedFull.contains("adjStatus=ok"), "Adjacent header content 'adjStatus=ok' must be preserved");
+        assertTrue(redactedFull.contains("keepTag=alpha"), "Adjacent thread content 'keepTag=alpha' must be preserved");
+        assertTrue(redactedFull.contains("keepTag=beta"), "Adjacent thread content 'keepTag=beta' must be preserved");
+        assertTrue(redactedFull.contains("bodyKeep=yes"), "Adjacent body content 'bodyKeep=yes' must be preserved");
+        assertTrue(redactedFull.contains("SessionFilter.java:88"), "Legitimate Java stack frame must be preserved");
+
+        // 3. Compact BUDGET_EXCEEDED CLI bidirectional control
+        java.io.ByteArrayOutputStream compactUnredOut = new java.io.ByteArrayOutputStream();
+        errOut.reset();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "--no-redact", "--max-bytes", "1600", dumpFile.toString()},
+                new java.io.PrintStream(compactUnredOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String unredactedCompact = compactUnredOut.toString(StandardCharsets.UTF_8);
+        for (String marker : headerCookieMarkers) {
+            assertTrue(unredactedCompact.contains(marker),
+                    "Positive arrival control failed in compact CLI output for cookie marker: " + marker);
+        }
+
+        java.io.ByteArrayOutputStream compactRedOut = new java.io.ByteArrayOutputStream();
+        errOut.reset();
+        assertEquals(0, Main.run(
+                new String[]{"jstack", "--max-bytes", "1600", dumpFile.toString()},
+                new java.io.PrintStream(compactRedOut, true, StandardCharsets.UTF_8),
+                new java.io.PrintStream(errOut, true, StandardCharsets.UTF_8)
+        ));
+        String redactedCompact = compactRedOut.toString(StandardCharsets.UTF_8);
+        JstackReport compactReport = mapper.readValue(redactedCompact, JstackReport.class);
+        assertTrue(compactReport.budgetExceeded());
+        assertTrue(validator.validate(compactReport, 1600).isEmpty());
+        for (String marker : allCookieMarkers) {
+            assertFalse(redactedCompact.contains(marker),
+                    "Redacted compact CLI output leaked cookie marker: " + marker);
+        }
+        assertTrue(redactedCompact.contains("health=nominal"), "Adjacent header content must survive in compact output");
+        assertTrue(redactedCompact.contains("adjStatus=ok"), "Adjacent header content must survive in compact output");
+    }
 }

@@ -67,9 +67,22 @@ public final class Redactor {
                     + "(?:(?:Bearer|Basic|Digest|OAuth|ApiKey|Api-Key|Token|AWS4-HMAC-SHA256)\\s+)?"
                     + "(?:" + REDACTED_PLACEHOLDER + "|[^\\s,;\"'\\\\\\]\\)&\\}]+)");
 
-    // Composite multi-parameter auth headers (Cookie / Set-Cookie / Digest / OAuth / AWS4-HMAC-SHA256)
+    // Composite multi-parameter auth headers (Cookie / Set-Cookie / Digest / OAuth / AWS4-HMAC-SHA256).
+    // Supports RFC 6265 quoted, single-quoted, escaped-quoted, and unquoted cookie members plus attributes
+    // while stopping cleanly before adjacent non-cookie content (whitespace, '|', closing quotes/brackets).
+    private static final String COOKIE_QUOTED_OR_PLAIN_VAL =
+            "(?:\\\\\"(?:\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\\|\\\\\\\\[^\"\\r\\n]|[^\"\\\\\\r\\n])*\\\\\""
+                    + "|\"(?:\\\\.|[^\"\\\\\\r\\n])*\""
+                    + "|'(?:\\\\.|[^'\\\\\\r\\n])*'"
+                    + "|[^;\\s\\r\\n\\]\\)\\}\"'|]+)";
+
+    private static final String COOKIE_MEMBER =
+            "(?:Expires\\s*=\\s*[^;\\r\\n\\]\\)\\}\"|]+"
+                    + "|[A-Za-z0-9_.-]+\\s*=\\s*(?:" + COOKIE_QUOTED_OR_PLAIN_VAL + ")?"
+                    + "|(?:HttpOnly|Secure|Partitioned)\\b)";
+
     private static final Pattern COMPOSITE_COOKIE_HEADER = Pattern.compile(
-            "(?i)\\b(Set-Cookie|Cookie)\\s*([=:])\\s*([^\\r\\n\\]\\)\\}\"]+)");
+            "(?i)\\b(Set-Cookie|Cookie)\\s*([=:])\\s*(?:" + COOKIE_MEMBER + "|[^;\\s\\r\\n\\]\\)\\}\"'|]+)(?:\\s*;\\s*" + COOKIE_MEMBER + ")*");
 
     private static final Pattern COMPOSITE_AUTH_HEADER = Pattern.compile(
             "(?i)\\b(Digest|OAuth|AWS4-HMAC-SHA256)\\s+(?:[A-Za-z0-9_.-]+\\s*=\\s*(?:\\\\\"(?:\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\\|\\\\\\\\[^\"]|[^\"\\\\])*\\\\\"|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|" + REDACTED_PLACEHOLDER + "|[^\\s,\\]\\)\\}]+)(?:\\s*[,;]\\s*)?)+");
