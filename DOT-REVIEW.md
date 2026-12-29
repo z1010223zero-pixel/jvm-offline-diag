@@ -223,3 +223,12 @@ JDK21 冒烟门槛实质推进；全量真值和 live Skill 未通过，Phase 2/
 - #2–7、DOT001–004/006–012 保持原限定 VERIFIED。真实 Agent 仍 AUTHOR-RUN / PARTIAL，本轮未改变协议、夹具或会话回执；固定当前制品以及完整CLI输出与退出状态的独立验证仍缺，尚不批准Phase2/发布。
 
 本轮仅维护独立审计文档及授权Issue。
+
+## 审核记录 017 · 2026-12-29 14:10（UTC+8）
+
+审核对象：[main@14350b2](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/14350b2a61ed6803499dba71549b27ece041fa33)，完整 SHA `14350b2a61ed6803499dba71549b27ece041fa33`；独立模型 GPT-6.2 Astra Ultra。相对上轮向前2、落后0，3文件；基础保护与审计链一致。[精确 CI 52458460569/JDK17 job162281302283](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52458460569/job/162281302283) 与 [JDK21 job162281302702](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/52458460569/job/162281302702) 各52/52、零失败/跳过（脱敏5/5）；9/12输入、12/12和18/18变异负例、固定TDA通过。artifact18116959670 15000B sha256:fbf1a965167572b076f588b71fa7920cf3ae94ec6ffb7cb07085c9ab12a724e9（日志，未下载解包）。独立源码及原CI核查，未运行仓库代码。
+
+- **DOT-005 · P1 · PARTIAL，[#1](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/1) OPEN**：Redactor:21–35,216–252,260–332,556–585 确定性扫描和合法/畸形成员兜底，上一轮 Cookie 样例已修；RedactionCompletenessTest:540–672 全量21标记正向到达并消失，紧凑1600B中7个正向到达、21个均未出现，普通邻接、非认证散文和栈帧通过。仍需新实现已声明的复合认证成员分隔/空白/引号有限交叉表及普通参数与内部列表区分（不扩大已有契约）。不能判定时整段保守输出，正常邻接加边界正控。建议一次性完整交叉表，避免逐例修补。[补充评论](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/1#issuecomment-8176343675)回读成功，未观察真实泄露，不公开敏感细节。
+- #2–7、DOT001–004/006–012维持原限定VERIFIED。真实Agent仍AUTHOR-RUN / PARTIAL，本轮协议、夹具及会话回执无变化；未批准Phase2/发布。
+
+本轮仅维护独立审计文档和授权Issue。
