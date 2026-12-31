@@ -5,7 +5,8 @@ import io.github.zero.jvmdiag.jstack.BudgetPruner;
 import io.github.zero.jvmdiag.jstack.ComparabilityChecker;
 import io.github.zero.jvmdiag.jstack.JstackAnalyzer;
 import io.github.zero.jvmdiag.jstack.JstackParser;
-import io.github.zero.jvmdiag.model.JstackReport;
+import io.github.zero.jvmdiag.gc.GcAnalyzer;
+import io.github.zero.jvmdiag.gc.GcBudgetPruner;
 
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -14,7 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * CLI entrypoint for jvm-offline-diag (Phase 1: jstack).
+ * CLI entrypoint for jvm-offline-diag.
  * Writes exact UTF-8 JSON bytes strictly to stdout (no extra platform line separator, DOT-003)
  * and errors to stderr.
  */
@@ -24,6 +25,10 @@ public final class Main {
             "Usage: jvm-diag jstack <dump1.txt> [dump2.txt ...] "
                     + "[--max-bytes N] [--max-window-minutes M] [--max-file-bytes B] [--max-lines L] "
                     + "[--redact | --no-redact]";
+
+    private static final String GC_USAGE = "Usage: jvm-diag gc <gc.log> [rotation.log ...] "
+            + "[--max-bytes N] [--max-window-minutes M] [--max-file-bytes B] [--max-lines L] "
+            + "[--redact | --no-redact]";
 
     public static void main(String[] args) {
         int rc = run(args, System.out, System.err);
@@ -43,10 +48,12 @@ public final class Main {
         }
         if ("--help".equals(args[0]) || "-h".equals(args[0])) {
             out.println(USAGE);
+            out.println(GC_USAGE);
             return 0;
         }
-        if (args.length < 2 || !"jstack".equals(args[0])) {
-            err.println(USAGE);
+        boolean gc = "gc".equals(args[0]);
+        if (args.length < 2 || (!gc && !"jstack".equals(args[0]))) {
+            err.println(gc ? GC_USAGE : USAGE);
             return 2;
         }
 
@@ -62,7 +69,7 @@ public final class Main {
                 String arg = args[i];
                 switch (arg) {
                     case "--help", "-h" -> {
-                        out.println(USAGE);
+                        out.println(gc ? GC_USAGE : USAGE);
                         return 0;
                     }
                     case "--no-redact" -> redact = false;
@@ -86,21 +93,24 @@ public final class Main {
         }
 
         if (files.isEmpty()) {
-            err.println("Error: at least one jstack dump file must be provided.");
+            err.println(gc ? GC_USAGE : "Error: at least one jstack dump file must be provided.");
             return 2;
         }
 
         ObjectMapper mapper = new ObjectMapper();
-        JstackAnalyzer analyzer = new JstackAnalyzer(mapper);
         try {
-            JstackReport report = analyzer.analyze(
-                    files,
-                    new JstackAnalyzer.Options(redact, maxBytes, maxWindowMinutes, maxFileBytes, maxLines)
-            );
+            Object report = gc
+                    ? new GcAnalyzer(mapper).analyze(files,
+                            new GcAnalyzer.Options(redact, maxBytes, maxWindowMinutes, maxFileBytes, maxLines))
+                    : new JstackAnalyzer(mapper).analyze(files,
+                            new JstackAnalyzer.Options(redact, maxBytes, maxWindowMinutes, maxFileBytes, maxLines));
             byte[] utf8 = mapper.writeValueAsString(report).getBytes(StandardCharsets.UTF_8);
             out.write(utf8);
             out.flush();
             return 0;
+        } catch (GcBudgetPruner.BudgetTooSmallException e) {
+            err.println("Argument error: " + e.getMessage());
+            return 2;
         } catch (Exception e) {
             err.println("Error: " + e.getMessage());
             return 1;

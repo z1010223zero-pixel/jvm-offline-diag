@@ -1,0 +1,126 @@
+package io.github.zero.jvmdiag.gc;
+
+import io.github.zero.jvmdiag.model.GcReport.*;
+import io.github.zero.jvmdiag.model.ParsedGcLog;
+import io.github.zero.jvmdiag.model.ParsedGcLog.Event;
+import java.util.*;
+
+final class GcComparabilityChecker {
+    record Window(Double ms, String source, String status, Double ratio, boolean overlap) {}
+    record Result(Comparability comparison, Window window, List<Refusal> refusals, double total) {}
+
+    Result check(List<ParsedGcLog> logs, List<Event> events, int minutes) {
+        boolean multi = logs.size() > 1;
+        boolean ordered = true, complete = true, unified = true, identity = true;
+        Set<String> hashes = new HashSet<>(), collectors = new HashSet<>(), pids = new HashSet<>(),
+                versions = new HashSet<>();
+        int pidCount = 0;
+        Double wall = null, up = null;
+        boolean missing = false;
+        for (var log : logs) {
+            var input = log.input();
+            hashes.add(input.fileHashSha256());
+            if (input.detectedCollector() != null) collectors.add(input.detectedCollector());
+            else missing = true;
+            if (input.pid() != null) {
+                pids.add(input.pid());
+                pidCount++;
+            }
+            if (log.version() != null) versions.add(log.version());
+            identity &= !log.identityConflict();
+            unified &= input.detectedLogFormat().equals("UNIFIED_XLOG_GC");
+            complete &= log.incomplete().isEmpty();
+            ordered &= !log.reversed();
+            if (log.first().wall() != null) {
+                if (wall != null && wall > log.first().wall()) ordered = false;
+                wall = log.last().wall();
+            }
+            if (log.first().uptime() != null) {
+                if (up != null && up > log.first().uptime()) ordered = false;
+                up = log.last().uptime();
+            }
+        }
+        boolean mixed = collectors.size() > 1 || collectors.contains("MIXED");
+        boolean nonG1 = !mixed && !collectors.isEmpty() && !collectors.contains("G1");
+        boolean g1 = !mixed && !nonG1 && !missing;
+        String collector = mixed ? "MIXED_COLLECTORS" : nonG1 ? "NON_G1" : g1 ? "G1_ONLY" : "UNKNOWN";
+        boolean pid = pidCount == logs.size() && pids.size() == 1;
+        boolean continuity = logs.stream().allMatch(l -> l.first().uptime() != null);
+        identity &= versions.size() <= 1 && (pid || pidCount == 0 && (!multi || continuity));
+        double sum = events.stream().filter(e -> e.type().stw()).mapToDouble(Event::duration).sum();
+        Window window = measure(logs, events, true, sum);
+        if (window.ms() == null || window.status().equals("INVALID_WINDOW_OVERFLOW")
+                || window.ms() == 0 && sum > 0) {
+            Window fallback = measure(logs, events, false, sum);
+            if (fallback.ms() != null && (window.ms() == null || fallback.ratio() != null)) window = fallback;
+        }
+        boolean within = !multi || window.ms() == null || window.ms() <= minutes * 60000.0;
+        var checks = List.of(
+                new Check("UNIQUE_INDEPENDENT_FILES", hashes.size() == logs.size(), "Distinct SHA-256 digests"),
+                new Check("UNIFIED_LOG_FORMAT", unified, "Unified GC decorators"),
+                new Check("SINGLE_G1_COLLECTOR", g1, collector),
+                new Check("PID_MATCH", identity, "Consistent PID or uptime continuity and JVM version"),
+                new Check("TIMESTAMP_OR_UPTIME_MONOTONIC", ordered && window.ms() != null, "Input order on both clocks"),
+                new Check("NO_OVERLAPPING_STW_EVENTS", !window.overlap(), "Disjoint STW intervals"),
+                new Check("TIME_WINDOW_WITHIN_LIMIT", within, "Rotation limit in minutes " + minutes),
+                new Check("COMPLETE_GC_CYCLES", complete, "All starts closed"));
+        boolean incomparable = !identity || !ordered || window.overlap() || !within ||
+                multi && (hashes.size() != logs.size() || !unified || !g1 || !complete || window.ms() == null);
+        var refusals = new ArrayList<Refusal>();
+        if (!unified) refusals.add(new Refusal("UNSUPPORTED_LOG_FORMAT", "Expected Unified GC logging"));
+        if (mixed) refusals.add(new Refusal("MIXED_COLLECTORS", "Conflicting collectors"));
+        if (nonG1) refusals.add(new Refusal("UNSUPPORTED_COLLECTOR", "Only G1 can be analyzed"));
+        if (!complete) refusals.add(new Refusal("TRUNCATED_LOG", "Incomplete GC events",
+                List.of("closing_summary"), logs.stream().flatMap(l -> l.incomplete().stream())
+                .limit(3).map(EvidenceItem::evidenceId).toList()));
+        String reason = incomparable ? "Failed checks " + checks.stream().filter(c -> !c.passed())
+                .map(Check::check).toList() : null;
+        if (incomparable) refusals.add(new Refusal("INCOMPARABLE_LOGS", reason));
+        if (!incomparable && unified && !nonG1 && !mixed && (!g1 || events.isEmpty() || window.ratio() == null))
+            refusals.add(new Refusal("INSUFFICIENT_EVIDENCE", "Need G1 events and a valid window",
+                    List.of(!g1 ? "collector" : events.isEmpty() ? "events" : window.status()), List.of()));
+        var comparison = new Comparability(incomparable ? "INCOMPARABLE" : multi ? "COMPARABLE" : "SINGLE_FILE",
+                collector, checksIdentity(incomparable, multi, pid), checks, reason);
+        if (incomparable || !complete || !unified || !g1) {
+            window = new Window(null, "NONE", !incomparable && window.ms() == null
+                    ? "MISSING_TIMESTAMPS" : "INCOMPARABLE", null, window.overlap());
+        }
+        return new Result(comparison, window, refusals, sum);
+    }
+
+    private String checksIdentity(boolean failed, boolean multi, boolean pid) {
+        if (failed) return "UNVERIFIED";
+        if (!multi) return "SINGLE_FILE";
+        return pid ? "EXPLICIT_PID_MATCH" : "INFERRED_UPTIME_CONTINUITY";
+    }
+
+    private Window measure(List<ParsedGcLog> logs, List<Event> events, boolean wall, double sum) {
+        Window missing = new Window(null, "NONE", "MISSING_TIMESTAMPS", null, false);
+        double first = Double.POSITIVE_INFINITY, last = Double.NEGATIVE_INFINITY;
+        double previousEnd = Double.NEGATIVE_INFINITY;
+        boolean overlap = false;
+        for (var log : logs) {
+            if (log.first().value(wall) == null) return missing;
+            if (events.isEmpty()) {
+                first = Math.min(first, log.first().value(wall));
+                last = Math.max(last, log.last().value(wall));
+            }
+        }
+        for (var e : events) {
+            Double start = e.startMs(wall), end = e.end().value(wall);
+            if (start == null || end == null) return missing;
+            first = Math.min(first, start);
+            last = Math.max(last, end);
+            if (e.type().stw()) {
+                if (start < previousEnd) overlap = true;
+                previousEnd = end;
+            }
+        }
+        double span = Math.max(0, last - first);
+        String source = wall ? "WALL_CLOCK" : "UPTIME";
+        if (events.size() == 1 || span <= 0)
+            return new Window(span, source, "INSUFFICIENT_WINDOW", null, overlap);
+        if (sum > span) return new Window(span, source, "INVALID_WINDOW_OVERFLOW", null, overlap);
+        return new Window(span, source, "VALID", (span - sum) / span, overlap);
+    }
+}

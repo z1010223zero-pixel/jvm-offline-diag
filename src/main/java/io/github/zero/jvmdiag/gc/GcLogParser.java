@@ -1,0 +1,308 @@
+package io.github.zero.jvmdiag.gc;
+
+import io.github.zero.jvmdiag.model.GcReport.*;
+import io.github.zero.jvmdiag.model.ParsedGcLog;
+import io.github.zero.jvmdiag.model.ParsedGcLog.*;
+import io.github.zero.jvmdiag.redact.Redactor;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.security.*;
+import java.time.*;
+import java.util.*;
+import java.util.regex.Pattern;
+
+/** One pass. Retain event summaries and selected evidence, never the phase log. */
+public final class GcLogParser {
+    public static final long DEFAULT_MAX_FILE_BYTES = 50L * 1024 * 1024;
+    public static final int DEFAULT_MAX_LINES = 500_000;
+    private static final Pattern DECORATOR = Pattern.compile("\\[([^]]+)]\\s*");
+    private static final Pattern ID = Pattern.compile("GC\\((\\d{1,9})\\)\\s*(.*)");
+    private static final Pattern BANNER = Pattern.compile("Using (G1|Parallel|Serial|ZGC|Shenandoah|CMS|The Z Garbage Collector)\\b");
+    private static final String NUMBER = "\\d{1,16}(?:\\.\\d{1,9})?";
+    private static final Pattern SECONDS = Pattern.compile(NUMBER + "s");
+    private static final Pattern MILLIS = Pattern.compile("\\d{1,16}ms");
+    private static final Set<String> LEVELS = Set.of("info", "debug", "trace", "warning", "error");
+    private static final Pattern PID = Pattern.compile("\\d{1,10}");
+    private static final String SIZE = "(" + NUMBER + "[BKMGTP])";
+    private static final Pattern HEAP = Pattern.compile("(?<!\\S)" + SIZE + "->" + SIZE + "\\(" + SIZE + "\\)");
+    private static final Pattern MS = Pattern.compile("(?<!\\S)(" + NUMBER + ")ms(?=\\s|$)");
+    private static final Pattern REGION = Pattern.compile("(Eden|Survivor|Old|Humongous) regions: (\\d+)->(\\d+)");
+    private static final Pattern META = Pattern.compile("Metaspace: " + SIZE + "(?:\\([^)]*\\))?->" + SIZE);
+    private static final Pattern LEGACY = Pattern.compile("\\[(?:Full )?GC(?:\\s|\\()");
+
+    public static final class InputLimitExceededException extends IOException {
+        final InputFileMeta input;
+
+        InputLimitExceededException(String id, long bytes, int lines, String limit) {
+            super("Input exceeds " + limit);
+            input = new InputFileMeta(id, null, "UNKNOWN", null, "MISSING", null, null, null, lines, bytes);
+        }
+    }
+
+    public ParsedGcLog parse(Path path, String id, long maxBytes, int maxLines) throws IOException {
+        return parse(path, id, maxBytes, maxLines, true);
+    }
+
+    public ParsedGcLog parse(Path path, String id, long maxBytes, int maxLines, boolean redact) throws IOException {
+        long size = Files.size(path);
+        if (size > maxBytes) throw new InputLimitExceededException(id, size, 0, "--max-file-bytes");
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException(ex);
+        }
+        State state = new State(id, redact);
+        // Check actual reads too, in case the file grew after stat.
+        try (var stream = new DigestInputStream(Files.newInputStream(path), digest) {
+            long bytes;
+            @Override public int read(byte[] b, int off, int len) throws IOException {
+                int n = super.read(b, off, len);
+                if (n > 0 && (bytes += n) > maxBytes)
+                    throw new InputLimitExceededException(id, bytes, state.line, "--max-file-bytes");
+                return n;
+            }
+        }; var reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+            String raw;
+            while ((raw = reader.readLine()) != null) {
+                if (++state.line > maxLines)
+                    throw new InputLimitExceededException(id, size, state.line, "--max-lines");
+                state.accept(raw);
+            }
+            return state.finish(stream.bytes, HexFormat.of().formatHex(digest.digest()));
+        }
+    }
+
+    private static double mb(String token) {
+        int unit = "BKMGTP".indexOf(token.charAt(token.length() - 1));
+        return Math.scalb(Double.parseDouble(token.substring(0, token.length() - 1)), (unit - 2) * 10);
+    }
+
+    private static Type classify(String message) {
+        if (message.startsWith("Pause Young (Normal)")) return Type.G1_YOUNG_NORMAL;
+        if (message.startsWith("Pause Young (Concurrent Start)")) return Type.G1_YOUNG_CONCURRENT_START;
+        if (message.startsWith("Pause Young (Prepare Mixed)")) return Type.G1_YOUNG_PREPARE_MIXED;
+        if (message.startsWith("Pause Young (Mixed)")) return Type.G1_YOUNG_MIXED;
+        if (message.equals("Pause Full") || message.startsWith("Pause Full ")) return Type.G1_FULL;
+        if (message.startsWith("Pause Remark")) return Type.G1_REMARK;
+        if (message.startsWith("Pause Cleanup")) return Type.G1_CLEANUP;
+        if (message.startsWith("Concurrent Mark Cycle") || message.startsWith("Concurrent Undo Cycle"))
+            return Type.G1_CONCURRENT_MARK_CYCLE;
+        return Type.G1_OTHER;
+    }
+
+    private record Open(Type type, Time start, EvidenceItem evidence, Map<String, Delta> deltas,
+                        List<EvidenceItem> markers) {}
+
+    private static final class State {
+        final String id;
+        final boolean redact;
+        final Set<String> collectors = new HashSet<>();
+        final Map<Integer, List<EvidenceItem>> pendingMarkers = new LinkedHashMap<>();
+        final List<Event> events = new ArrayList<>();
+        final List<EvidenceItem> incomplete = new ArrayList<>();
+        final List<String> warnings = new ArrayList<>();
+        // Remark and Cleanup can be nested within a cycle with the very same GC id.
+        final Map<Integer, Open> pauses = new LinkedHashMap<>(), cycles = new LinkedHashMap<>();
+        int line;
+        boolean unified, legacy, reversed, conflict, corrupt;
+        String version, pid, firstRaw, lastRaw;
+        Double firstWall, lastWall, firstUp, lastUp;
+        EvidenceItem banner;
+
+        State(String id, boolean redact) {
+            this.id = id;
+            this.redact = redact;
+        }
+
+        void warn(String reason) {
+            if (warnings.size() < 8) warnings.add(id + " line " + line + " " + reason);
+        }
+
+        EvidenceItem evidence(Integer gc, Type type, Time t, int from, String raw) {
+            return new EvidenceItem("ev-" + id + "-" + line, id, t.raw(), List.of(from, line),
+                    gc, type == null ? null : type.name(), Redactor.redact(raw, redact));
+        }
+
+        void accept(String raw) {
+            if (raw.isBlank()) return;
+            if (line == 1 && raw.charAt(0) == '\ufeff') raw = raw.substring(1);
+            if (raw.indexOf('\0') >= 0 || raw.indexOf('\ufffd') >= 0) {
+                corrupt = true;
+                warn("Invalid input text");
+                return;
+            }
+            var d = DECORATOR.matcher(raw);
+            int pos = 0;
+            String tags = null, level = null, wallText = null, upText = null;
+            Double wall = null, up = null;
+            while (d.region(pos, raw.length()).lookingAt()) {
+                pos = d.end();
+                String v = d.group(1).trim();
+                if (LEVELS.contains(v)) level = v;
+                else if (v.equals("gc") || v.startsWith("gc,")) tags = v;
+                else if (v.length() > 10 && v.charAt(4) == '-') {
+                    try {
+                        wall = (double) Instant.from(OffsetDateTime.parse(v.replaceFirst("([+-]\\d\\d)(\\d\\d)$", "$1:$2"))).toEpochMilli();
+                        wallText = v;
+                    } catch (DateTimeException ex) {
+                        warn("Malformed wall clock");
+                    }
+                } else if (MILLIS.matcher(v).matches()) {
+                    double ms = Double.parseDouble(v.substring(0, v.length() - 2));
+                    if (ms >= 1e11) {
+                        wall = ms;
+                        wallText = v;
+                    } else {
+                        up = ms;
+                        upText = v;
+                    }
+                } else if (SECONDS.matcher(v).matches()) {
+                    up = Double.parseDouble(v.substring(0, v.length() - 1)) * 1000;
+                    upText = v;
+                } else if (PID.matcher(v).matches()) {
+                    if (pid != null && !pid.equals(v)) conflict = true;
+                    pid = v;
+                }
+            }
+            if (tags == null) {
+                if (LEGACY.matcher(raw).find()) legacy = true;
+                if (unified && (raw.contains("[gc") || raw.contains("GC("))) {
+                    incomplete.add(evidence(null, null, new Time(null, null, null), line, raw));
+                } else if (raw.contains("GC(")) corrupt = true;
+                warn("Unrecognized log line");
+                return;
+            }
+            if ("warning".equals(level) || "error".equals(level)) warn("HotSpot GC " + level);
+            unified = true;
+            if (wall != null) {
+                if (firstWall == null) firstWall = wall;
+                if (lastWall != null && wall < lastWall) reversed = true;
+                lastWall = wall;
+            }
+            if (up != null) {
+                if (firstUp == null) firstUp = up;
+                if (lastUp != null && up < lastUp) reversed = true;
+                lastUp = up;
+            }
+            Time t = new Time(wall, up, wallText != null ? wallText : upText);
+            if (t.raw() != null) {
+                if (firstRaw == null) firstRaw = t.raw();
+                lastRaw = t.raw();
+            }
+            String text = raw.substring(pos).trim();
+            if (text.isEmpty()) {
+                incomplete.add(evidence(null, null, t, line, raw));
+                return;
+            }
+            var using = BANNER.matcher(text);
+            if (using.lookingAt()) {
+                collectors.add(using.group(1).startsWith("The Z") ? "ZGC" : using.group(1).toUpperCase(Locale.ROOT));
+                banner = evidence(null, null, t, line, raw);
+                return;
+            }
+            if (tags.contains("init") && text.startsWith("Version:")) {
+                if (version != null && !version.equals(text)) conflict = true;
+                version = text;
+            }
+            var match = ID.matcher(text);
+            if (!match.matches()) {
+                if (text.startsWith("GC(") || text.equals("GC")) incomplete.add(evidence(null, null, t, line, raw));
+                else if (tags.equals("gc")) warn("Unrecognized GC message");
+                return;
+            }
+            acceptEvent(Integer.parseInt(match.group(1)), match.group(2), tags, t, raw);
+        }
+
+        void acceptEvent(int gc, String msg, String tags, Time t, String raw) {
+            if (msg.startsWith("Garbage Collection (") || msg.startsWith("Pause Mark Start")) collectors.add("ZGC");
+            if (msg.startsWith("Pause Init Mark") || msg.startsWith("Pause Final Mark")) collectors.add("SHENANDOAH");
+            if (msg.startsWith("PSYoungGen:")) collectors.add("PARALLEL");
+            if (msg.startsWith("DefNew:")) collectors.add("SERIAL");
+            Type type = classify(msg);
+            boolean cycle = !type.stw();
+            if (msg.contains("(G1 ") || cycle || type.name().startsWith("G1_YOUNG_")
+                    || type == Type.G1_REMARK || type == Type.G1_CLEANUP) collectors.add("G1");
+            if (!cycle && !msg.startsWith("Pause ")) {
+                detail(gc, t, msg, raw);
+                if (tags.equals("gc") && !msg.startsWith("To-space") && !msg.startsWith("Evacuation Failure")) {
+                    warn("Unknown GC event");
+                    if (msg.isEmpty() || "Pause ".startsWith(msg) || "Concurrent Mark Cycle".startsWith(msg)
+                            || "Concurrent Undo Cycle".startsWith(msg))
+                        incomplete.add(evidence(gc, type, t, line, raw));
+                }
+                return;
+            }
+            if (type == Type.G1_OTHER) warn("G1_OTHER pause");
+            var open = cycle ? cycles : pauses;
+            var duration = MS.matcher(msg);
+            var heap = HEAP.matcher(msg);
+            boolean hasHeap = heap.find();
+            // A duration inside the cause cannot close a partial heap summary.
+            if (!duration.find(hasHeap ? heap.end() : 0)) {
+                Open previous = open.put(gc, new Open(type, t, evidence(gc, type, t, line, raw),
+                        new LinkedHashMap<>(), new ArrayList<>()));
+                if (previous != null) {
+                    incomplete.add(previous.evidence());
+                    // A partial closing summary belongs to the original event, not a second open pause.
+                    if (hasHeap || msg.contains("->")) open.remove(gc);
+                }
+                return;
+            }
+            Open start = open.remove(gc);
+            if (start != null && start.type() != type) {
+                incomplete.add(start.evidence());
+                start = null;
+            }
+            int from = start == null ? line : start.evidence().rawLineRange().get(0);
+            if (!hasHeap && msg.contains("->")) {
+                incomplete.add(evidence(gc, type, t, from, raw));
+                return;
+            }
+            if (!cycle && !hasHeap) warn("Missing heap sizes");
+            String cause = msg.substring(0, hasHeap ? heap.start() : duration.start()).trim();
+            String excerpt = start == null ? raw : start.evidence().excerpt() + "\n" + raw;
+            List<EvidenceItem> markers = start == null ? List.of() : start.markers();
+            if (!cycle && pendingMarkers.containsKey(gc)) {
+                var earlier = pendingMarkers.remove(gc);
+                earlier.addAll(markers);
+                markers = earlier;
+            }
+            events.add(new Event(type, start == null ? null : start.start(), t, Double.parseDouble(duration.group(1)),
+                    hasHeap ? mb(heap.group(1)) : null, hasHeap ? mb(heap.group(2)) : null,
+                    hasHeap ? mb(heap.group(3)) : null, Redactor.redact(cause, redact),
+                    start == null ? Map.of() : start.deltas(), markers,
+                    evidence(gc, type, t, from, excerpt)));
+        }
+
+        void detail(int gc, Time t, String msg, String raw) {
+            Open open = pauses.get(gc);
+            if (msg.equalsIgnoreCase("To-space exhausted") || msg.equalsIgnoreCase("Evacuation Failure")) {
+                var markers = open == null ? pendingMarkers.computeIfAbsent(gc, ignored -> new ArrayList<>())
+                        : open.markers();
+                markers.add(evidence(gc, open == null ? null : open.type(), t, line, raw));
+            }
+            if (open == null) return;
+            var region = REGION.matcher(msg);
+            var meta = META.matcher(msg);
+            if (region.find()) open.deltas().put(region.group(1),
+                    new Delta(Double.parseDouble(region.group(2)), Double.parseDouble(region.group(3))));
+            if (meta.find()) open.deltas().put("Metaspace", new Delta(mb(meta.group(1)), mb(meta.group(2))));
+        }
+
+        ParsedGcLog finish(long bytes, String hash) {
+            pendingMarkers.values().forEach(items -> incomplete.add(items.get(0)));
+            pauses.values().forEach(o -> incomplete.add(o.evidence()));
+            cycles.values().forEach(o -> incomplete.add(o.evidence()));
+            String collector = collectors.size() > 1 ? "MIXED" : collectors.stream().findFirst().orElse(null);
+            String provenance = collectors.size() > 1 ? "CONFLICTING" : banner != null ? "EXPLICIT_INIT_BANNER"
+                    : collector == null ? "MISSING" : "INFERRED_FROM_EVENTS";
+            String format = legacy ? "LEGACY_NON_UNIFIED" : unified && !corrupt ? "UNIFIED_XLOG_GC" : "UNKNOWN";
+            var input = new InputFileMeta(id, hash, format, collector, provenance, firstRaw, lastRaw, pid, line, bytes);
+            return new ParsedGcLog(input, events, incomplete, warnings, new Time(firstWall, firstUp, firstRaw),
+                    new Time(lastWall, lastUp, lastRaw), reversed, conflict, version, banner);
+        }
+    }
+}
