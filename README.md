@@ -17,21 +17,30 @@ Built for restricted/intranet environments where online JVM attach (`jcmd`/Artha
 - **CLI Build & Runtime**: Java 17 (`maven.compiler.release=17`, Maven 3.8+).
 - **Phase 1 Supported Inputs**: HotSpot JDK 17 / JDK 21 **traditional platform-thread** `jstack -l` dumps.
 - **Explicit Phase 1 Limitation**: Does **not** support Java 21 virtual thread lock/pinning detection.
+- **Phase 2 review target**: HotSpot JDK 17 Unified G1 logs (`-Xlog:gc*`). The [fixture pack](fixtures/gc/README.md) includes two HotSpot 21.0.2 captures and synthetic cases. JDK 17 GC capture verification remains open. These examples do not extend GC support to JDK 21.
 
 ## Quick Start & Reproducible Verification
 
 ```bash
-# Run all Java 17 unit tests & Phase 1 blind tests (BT-01 .. BT-04)
-mvn test
+# Run unit and offline blind tests for both commands
+mvn -B test
 
 # Run CLI on a real deadlock fixture
 CP="target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)"
-java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt01_deadlock/dump1.txt
+java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt01_deadlock/dump1.txt > target/jstack.json
+java -cp "$CP" io.github.zero.jvmdiag.Main gc fixtures/gc/gc_bt02_growth_g1/gc.log > target/gc.json
 
 # Validate CLI JSON outputs against JSON Schema (Draft 2020-12)
-python3 scripts/validate_schema.py schemas/jstack-report-v1.1.json <report.json>
-python3 scripts/verify_schema_compat.py --v10-schema schemas/jstack-report-v1.json --v11-schema schemas/jstack-report-v1.1.json --v11-sample <report.json>
+python3 scripts/validate_schema.py schemas/jstack-report-v1.1.json target/jstack.json
+python3 scripts/validate_schema.py schemas/gc-report-v1.json target/gc.json
+python3 scripts/verify_schema_compat.py --v10-schema schemas/jstack-report-v1.json --v11-schema schemas/jstack-report-v1.1.json --v11-sample target/jstack.json
 ```
+
+## Reading a GC report
+
+Use `gc <log> [more-logs...]` in chronological order from one JVM. Redaction defaults to on. Inspect `refusals` even on exit 0. Legacy formats, mixed or unsupported collectors, incomplete cycles and incomparable rotations limit analysis. Check `comparability` before comparing files.
+
+Dispatch by `source_type` and `schema_version` together. [GC 1.0.0](schemas/gc-report-v1.json) separates Young, Mixed and Full pauses. Concurrent cycle duration is excluded from stop-the-world time. `non_gc_pause_time_ratio` measures time outside recorded pauses, with no implication for business throughput. The growth example deliberately retains arrays. Five Full GCs are facts, while rising post-GC occupancy is a signal requiring independent heap and workload evidence. GC logs alone cannot confirm a memory leak.
 
 ## Explicit Non-Goals
 
@@ -46,4 +55,4 @@ python3 scripts/verify_schema_compat.py --v10-schema schemas/jstack-report-v1.js
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) — Phased delivery plan (Phase 1 `jstack` -> Phase 2 JDK 17 Unified G1 -> Phase 3 Folded Flame Graph / `histo` / `bundle`).
 - [`schemas/jstack-report-v1.1.json`](schemas/jstack-report-v1.1.json) — Active strict JSON Schema (Draft 2020-12, `schema_version: 1.1.0`) for Phase 1 `jstack` output (adds required `comparability.identity_provenance`).
 - [`schemas/jstack-report-v1.json`](schemas/jstack-report-v1.json) — Frozen `1.0.0` JSON Schema kept immutable for backwards-compatibility verification.
-- [`skill/SKILL.md`](skill/SKILL.md) — Minimal Agent Skill instructions for Phase 1.
+- [`skill/SKILL.md`](skill/SKILL.md) — Agent workflows for jstack 1.1.0 and gc 1.0.0.

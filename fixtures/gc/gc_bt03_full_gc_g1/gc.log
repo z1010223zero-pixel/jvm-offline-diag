@@ -1,0 +1,5 @@
+[0s][info][gc] Using G1
+[1s][info][gc] GC(0) Pause Young (Normal) (G1 Evacuation Pause) 70M->10M(128M) 2ms
+[2s][info][gc] GC(1) Pause Young (Mixed) (G1 Evacuation Pause) 80M->24M(128M) 3ms
+[3s][info][gc,start] GC(2) Pause Full (G1 Compaction Pause)
+[3.005s][info][gc] GC(2) Pause Full (G1 Compaction Pause) 91M->40M(128M) 5ms
