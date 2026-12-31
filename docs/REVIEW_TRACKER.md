@@ -122,3 +122,11 @@ Core baseline `169e3e6`. Run `mvn -B -Dtest=GcFixtureBlindTest test` and the GC 
 | HISTO-BT-01 | Ranked descriptors, both totals and retention refusal | `fixtures/histo/arrays.txt`, `fixtures/histo/mismatch.txt` | `READY_FOR_REVIEW` |
 | PROFILE-NEG-01 | Malformed input, redaction controls, input limits and overflow | Both malformed fixtures, `ProfileBlindTest`, `ProfileUnitTest` | `READY_FOR_REVIEW` |
 | PROFILE-NEG-02 | Exact byte accounting, evidence closure, compact refusals and strict schemas | Phase 3 CI fixture step and validator mutations | `READY_FOR_REVIEW` |
+
+## Phase 3 bundle (T6)
+
+| ID | Review target | Evidence | Status |
+| --- | --- | --- | --- |
+| BUNDLE-BT-01 | Four-source links and independent findings | `fixtures/bundle`, `BundleBlindTest` | `READY_FOR_REVIEW` |
+| BUNDLE-NEG-01 | Conflicting and missing provenance, usage, input limits and redaction | `other.folded`, `BundleBlindTest` | `READY_FOR_REVIEW` |
+| BUNDLE-NEG-02 | Exact budget, nested schemas and evidence closure | `BundleUnitTest`, bundle CI step | `READY_FOR_REVIEW` |

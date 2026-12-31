@@ -1,0 +1,6 @@
+# jvm_instance_id=synthetic-a
+# host=fixture-host
+# pid=777
+# capture_timestamp=2026-01-01T10:00:01Z
+app.Main;app.Widget.run 8
+app.Main;token=FLAME_SECRET 1

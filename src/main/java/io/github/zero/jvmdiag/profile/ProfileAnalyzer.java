@@ -18,8 +18,15 @@ public final class ProfileAnalyzer {
 
     public ProfileReport analyze(Path path, String event, String unit, int top, boolean redact,
                                  int cap, long maxBytes, int maxLines) throws IOException, NoSuchAlgorithmException {
+        return analyze(path, event, unit, top, redact, cap, maxBytes, maxLines, 0, line -> false);
+    }
+
+    public ProfileReport analyze(Path path, String event, String unit, int top, boolean redact,
+                                 int cap, long maxBytes, int maxLines, int index,
+                                 java.util.function.Predicate<String> header) throws IOException, NoSuchAlgorithmException {
+        boolean leading = true;
         boolean flame = event != null;
-        String source = flame ? "f0" : "h0";
+        String source = (flame ? "f" : "h") + index;
         var evidence = new EvidenceIndex(source);
         var refusals = new ArrayList<Refusal>();
         if (!flame) refusals.add(RETENTION);
@@ -43,6 +50,8 @@ public final class ProfileAnalyzer {
                     }
                     lines++;
                     if (line.isBlank()) continue;
+                    if (leading && header.test(line.strip())) continue;
+                    leading = false;
                     if (flame) stacks.accept(line.strip(), lines);
                     else histogram.accept(line.strip(), lines, top, redact, evidence);
                 }

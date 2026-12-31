@@ -1,0 +1,104 @@
+package io.github.zero.jvmdiag.bundle;
+
+import com.fasterxml.jackson.databind.*;
+import java.io.IOException;
+import java.util.*;
+
+public final class BundleSemanticValidator {
+    private BundleSemanticValidator() {}
+
+    private static void require(boolean ok) {
+        if (!ok) throw new IllegalStateException("Invalid bundle report");
+    }
+
+    public static void validate(ObjectMapper mapper, JsonNode root, int cap) throws IOException {
+        int bytes = BundleBudgetPruner.length(mapper, root);
+        require(bytes <= cap && root.path("confirmed_facts").isArray() && root.get("confirmed_facts").isEmpty()
+                && root.path("leak_confirmed").isBoolean() && !root.get("leak_confirmed").asBoolean());
+        var codes = new HashSet<String>();
+        for (var refusal : root.path("refusals")) {
+            require(refusal.path("evidence_ids").isEmpty() && codes.add(refusal.path("code").asText()));
+        }
+        String status = root.at("/comparability/status").asText();
+        boolean blocked = status.equals("INCOMPARABLE");
+        boolean compact = root.path("budget_exceeded").asBoolean();
+        require(blocked == codes.contains("CROSS_ARTIFACT_INCOMPARABLE"));
+        require(compact == codes.contains("BUDGET_EXCEEDED") && compact == root.path("reports").isEmpty());
+        if (compact) {
+            require(root.path("signals").isEmpty() && root.at("/truncation_summary/max_bytes").asInt() == cap
+                    && root.at("/truncation_summary/actual_bytes").asInt() == bytes);
+            return;
+        }
+        require(root.path("truncation_summary").isNull());
+        var sources = new HashSet<String>();
+        var kinds = new HashSet<String>();
+        var eligible = new HashSet<String>();
+        var owners = new HashMap<String, String>();
+        for (var report : root.path("reports")) {
+            String kind = report.path("source_type").asText();
+            kinds.add(kind);
+            require(root.path("redacted").equals(report.path("redacted")));
+            require(blocked || status.equals("SINGLE_TYPE")
+                    || !report.at("/comparability/status").asText().equals("INCOMPARABLE"));
+            String prefix = switch (kind) {
+                case "jstack" -> "d";
+                case "gc" -> "g";
+                case "histo" -> "h";
+                case "flame" -> "f";
+                default -> throw new IllegalStateException("Invalid artifact type");
+            };
+            var lines = new HashMap<String, Integer>();
+            for (var input : report.path("inputs")) {
+                String source = input.path("source_file_id").asText();
+                require(source.matches(prefix + "[0-9]+") && sources.add(source));
+                lines.put(source, input.path("line_count").asInt());
+            }
+            var index = report.path("evidence");
+            require(index.isObject());
+            index.fields().forEachRemaining(entry -> {
+                var item = entry.getValue();
+                String id = entry.getKey(), source = item.path("source_file_id").asText();
+                require(id.equals(item.path("evidence_id").asText()) && id.startsWith("ev-" + source + "-")
+                        && owners.putIfAbsent(id, kind) == null);
+                var range = item.path("raw_line_range");
+                require(range.size() == 2 && range.path(0).asInt() > 0
+                        && range.path(1).asInt() >= range.path(0).asInt()
+                        && range.path(1).asInt() <= lines.getOrDefault(source, -1));
+            });
+            checkReferences(report, index);
+            if (BundleAnalyzer.observation(report) != null) eligible.add(kind);
+        }
+        require(status.equals("SINGLE_TYPE") == (kinds.size() == 1));
+        boolean linkable = status.equals("COMPARABLE") || status.equals("UNVERIFIED");
+        require(codes.contains("INSUFFICIENT_EVIDENCE") == (linkable && eligible.size() < 2));
+        require(root.path("signals").size() == (linkable && !codes.contains("INSUFFICIENT_EVIDENCE") ? 1 : 0));
+        for (var signal : root.path("signals")) {
+            require(signal.path("code").asText().equals(status.equals("COMPARABLE")
+                    ? "CO_OBSERVED_ARTIFACTS" : "UNVERIFIED_CORRELATION"));
+            var pair = new HashMap<String, String>();
+            boolean matched = BundleAnalyzer.matchClass(root.get("reports"), pair);
+            require(signal.path("basis").asText().equals(matched ? "SHARED_PROFILE_CLASS" : "ARTIFACT_SET"));
+            var linked = new HashSet<String>();
+            for (var id : signal.path("evidence_ids")) {
+                String owner = owners.get(id.asText());
+                require(owner != null && linked.add(owner));
+                if (pair.containsKey(owner)) require(pair.get(owner).equals(id.asText()));
+            }
+            require(linked.size() >= 2 && linked.equals(eligible));
+        }
+    }
+
+    private static void checkReferences(JsonNode node, JsonNode index) {
+        if (node.isArray()) node.forEach(child -> checkReferences(child, index));
+        if (!node.isObject()) return;
+        node.fields().forEachRemaining(entry -> {
+            String name = entry.getKey();
+            var value = entry.getValue();
+            if (name.endsWith("evidence_ids")) {
+                require(value.isArray());
+                for (var id : value) require(index.has(id.asText()));
+            } else if (name.endsWith("evidence_id")) require(index.has(value.asText()));
+            else checkReferences(value, index);
+        });
+    }
+}

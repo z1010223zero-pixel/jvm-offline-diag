@@ -1,0 +1,5 @@
+# jvm_instance_id=synthetic-b
+# host=fixture-host
+# pid=777
+# capture_timestamp=2026-01-01T10:00:01Z
+app.Main;app.Widget.run 8

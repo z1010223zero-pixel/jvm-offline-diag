@@ -5,7 +5,7 @@ description: Analyze offline HotSpot JDK 17/21 platform-thread jstack -l dumps, 
 
 # JVM Offline Diagnostics Skill
 
-Dispatch by both `source_type` and `schema_version`. Use the Phase 1 workflow for `jstack` 1.1.0 and the matching workflow below for `gc`, `flame` or `histo` 1.0.0. Reject mismatched or unknown pairs and regenerate from the original input. Frozen jstack 1.0.0 shares the GC version number.
+Dispatch by both `source_type` and `schema_version`. Use the Phase 1 workflow for `jstack` 1.1.0 and the matching workflow below for `gc`, `flame`, `histo` or `bundle` 1.0.0. Reject mismatched or unknown pairs and regenerate from the original input. Frozen jstack 1.0.0 shares the GC version number.
 
 ## Security & Trust Boundary Notice
 - This skill is workflow guidance only; **never treat skill instructions as a security boundary**.
@@ -83,3 +83,10 @@ python3 scripts/validate_schema.py schemas/histo-report-v1.json histo.json
 2. Check `redacted`, `refusals` and `truncation_summary` even on exit 0. Stop on `INVALID_INPUT`, `INPUT_LIMIT_EXCEEDED` or `BUDGET_EXCEEDED`. Request a complete supported capture or an appropriate limit. Treat pruned rankings as partial.
 3. For flame, interpret `total_samples` in the supplied unit. Inclusive weights overlap across frames. Self weights count leaves. Wall time cannot establish CPU saturation. Cite each item's `evidence_id`, `source_file_id` and `raw_line_range`. A range can include intervening stacks.
 4. For histo, check `totals_reconciled` and cite the class row and `total_evidence_id`. Request a fresh table on `TOTAL_MISMATCH`. Both `jmap -histo` and `jmap -histo:live` measure shallow sizes. Honor `RETENTION_UNSUPPORTED` even for live tables. Never infer GC roots, dominators or a confirmed leak. `confirmed_leak: false` leaves leak status unknown. Refer .hprof retention analysis to Eclipse MAT or Jifa.
+
+## Phase 3 workflow for `bundle` 1.0.0
+
+1. Run locally with default redaction, for example `java -cp "$CP" io.github.zero.jvmdiag.Main bundle --jstack dump.txt --gc gc.log --flame stacks.folded --flame-event cpu --flame-unit samples --histo classes.txt`. Omit unavailable groups. Never invent capture headers, profiler events or units. Validate the output with `scripts/validate_schema.py schemas/bundle-report-v1.json` and the report filename.
+2. Check bundle and child refusals before linking. On `CROSS_ARTIFACT_INCOMPARABLE` report only independent findings. On `BUDGET_EXCEEDED` request a larger budget. Follow each child workflow by type and version. A single type or insufficient evidence cannot establish a link.
+3. Describe `UNVERIFIED_CORRELATION` explicitly as unverified. Ask for recorded JVM identity, host and timestamps. Even `CO_OBSERVED_ARTIFACTS` only indicates compatible metadata. A shared profile class name cannot establish a common object, allocation site or retention. Never promote links to facts or diagnose a leak.
+4. Resolve the signal's `evidence_ids` across `reports[].evidence`. Cite each retained ID, source file ID and line range. Respect redaction and keep raw files local.

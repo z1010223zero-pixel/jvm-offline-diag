@@ -96,6 +96,25 @@ jobs:
             python3 scripts/validate_schema.py "schemas/$kind-report-v1.json" "$dir"/*.json
           done
 
+      - name: Validate Phase 3 bundle and embedded reports offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          CP="target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)"
+          dir=target/reports-bundle
+          mkdir -p "$dir"
+          cli=(java -cp "$CP" io.github.zero.jvmdiag.Main bundle)
+          inputs=(--jstack fixtures/bundle/threads.txt --gc fixtures/bundle/incident.log
+                  --histo fixtures/bundle/classes.txt --flame-event cpu --flame-unit samples)
+          "${cli[@]}" "${inputs[@]}" --flame fixtures/bundle/profile.folded > "$dir/incident.json"
+          "${cli[@]}" "${inputs[@]}" --flame fixtures/bundle/other.folded > "$dir/mismatch.json"
+          "${cli[@]}" "${inputs[@]}" --flame fixtures/bundle/profile.folded --max-bytes 800 > "$dir/compact.json"
+          "${cli[@]}" --flame fixtures/flame/recursive.folded --flame-event cpu --flame-unit samples --histo fixtures/histo/arrays.txt > "$dir/unknown.json"
+          rc=0
+          "${cli[@]}" > "$dir/empty.stdout" 2> "$dir/empty.stderr" || rc=$?
+          [[ "$rc" == 2 && ! -s "$dir/empty.stdout" && -s "$dir/empty.stderr" ]]
+          python3 scripts/validate_schema.py schemas/bundle-report-v1.json "$dir"/*.json
+
       - name: Run pinned TDA 3.2 baseline comparison on BT-01..BT-04
         run: |
           CP="target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)"
