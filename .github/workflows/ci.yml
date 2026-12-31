@@ -70,6 +70,32 @@ jobs:
           run_gc gc_neg08_input_limit fixtures/gc/gc_bt01_healthy_g1/gc.log --max-file-bytes 100
           python3 scripts/validate_schema.py schemas/gc-report-v1.json /tmp/diag-out-gc/*.json
 
+      - name: Validate folded stacks and shallow histograms against Phase 3 schemas
+        run: |
+          set -euo pipefail
+          CP="target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)"
+          for kind in flame histo; do
+            dir="target/reports-$kind"
+            mkdir -p "$dir"
+            opts=()
+            if [[ "$kind" == flame ]]; then
+              opts=(--event cpu --unit samples)
+              files=(fixtures/flame/*.folded)
+              valid=fixtures/flame/recursive.folded
+            else
+              files=(fixtures/histo/*.txt)
+              valid=fixtures/histo/arrays.txt
+            fi
+            cli=(java -cp "$CP" io.github.zero.jvmdiag.Main "$kind" "$valid" "${opts[@]}")
+            for file in "${files[@]}"; do
+              java -cp "$CP" io.github.zero.jvmdiag.Main "$kind" "$file" "${opts[@]}" > "$dir/${file##*/}.json"
+            done
+            "${cli[@]}" --max-bytes 800 > "$dir/compact.json"
+            "${cli[@]}" --max-bytes 1100 > "$dir/pruned.json"
+            "${cli[@]}" --max-lines 1 > "$dir/limit.json"
+            python3 scripts/validate_schema.py "schemas/$kind-report-v1.json" "$dir"/*.json
+          done
+
       - name: Run pinned TDA 3.2 baseline comparison on BT-01..BT-04
         run: |
           CP="target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)"

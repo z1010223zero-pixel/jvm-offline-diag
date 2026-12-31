@@ -1,0 +1,342 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/z1010223zero-pixel/jvm-offline-diag/schemas/histo-report-v1.json",
+  "title": "histo offline report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tool_version",
+    "source_type",
+    "redacted",
+    "budget_exceeded",
+    "inputs",
+    "confirmed_facts",
+    "signals",
+    "parse_warnings",
+    "refusals",
+    "summary",
+    "evidence",
+    "truncation_summary",
+    "confirmed_leak"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "tool_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_type": {
+      "const": "histo"
+    },
+    "redacted": {
+      "type": "boolean"
+    },
+    "budget_exceeded": {
+      "type": "boolean"
+    },
+    "inputs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_file_id",
+          "file_hash_sha256",
+          "line_count",
+          "byte_size"
+        ],
+        "properties": {
+          "source_file_id": {
+            "type": "string",
+            "pattern": "^h[0-9]+$"
+          },
+          "file_hash_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "line_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "byte_size": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "maxItems": 1
+    },
+    "confirmed_facts": {
+      "type": "array",
+      "maxItems": 0
+    },
+    "signals": {
+      "type": "array",
+      "maxItems": 0
+    },
+    "parse_warnings": {
+      "type": "array",
+      "maxItems": 0
+    },
+    "refusals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "reason",
+          "evidence_ids"
+        ],
+        "properties": {
+          "code": {
+            "enum": [
+              "INVALID_INPUT",
+              "INPUT_LIMIT_EXCEEDED",
+              "BUDGET_EXCEEDED",
+              "TOTAL_MISMATCH",
+              "RETENTION_UNSUPPORTED"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "evidence_ids": {
+            "type": "array",
+            "maxItems": 0
+          }
+        }
+      },
+      "contains": {
+        "properties": {
+          "code": {
+            "const": "RETENTION_UNSUPPORTED"
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "total_instances",
+        "total_bytes",
+        "totals_reconciled",
+        "total_evidence_id",
+        "top_classes"
+      ],
+      "properties": {
+        "total_instances": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "totals_reconciled": {
+          "type": "boolean"
+        },
+        "total_evidence_id": {
+          "type": "string",
+          "pattern": "^ev-h[0-9]+-[1-9][0-9]*-[1-9][0-9]*$"
+        },
+        "top_classes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "rank",
+              "instances",
+              "bytes",
+              "class_name",
+              "evidence_id"
+            ],
+            "properties": {
+              "rank": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "instances": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "class_name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "evidence_id": {
+                "type": "string",
+                "pattern": "^ev-h[0-9]+-[1-9][0-9]*-[1-9][0-9]*$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^ev-h[0-9]+-[1-9][0-9]*-[1-9][0-9]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "evidence_id",
+          "source_file_id",
+          "raw_line_range"
+        ],
+        "properties": {
+          "evidence_id": {
+            "type": "string",
+            "pattern": "^ev-h[0-9]+-[1-9][0-9]*-[1-9][0-9]*$"
+          },
+          "source_file_id": {
+            "type": "string",
+            "pattern": "^h[0-9]+$"
+          },
+          "raw_line_range": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
+    "truncation_summary": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "max_bytes",
+        "actual_bytes",
+        "pruned_sections"
+      ],
+      "properties": {
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "actual_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pruned_sections": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "confirmed_leak": {
+      "const": false
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "budget_exceeded": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "truncation_summary": {
+            "type": "object"
+          },
+          "refusals": {
+            "contains": {
+              "properties": {
+                "code": {
+                  "const": "BUDGET_EXCEEDED"
+                }
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "refusals": {
+            "not": {
+              "contains": {
+                "properties": {
+                  "code": {
+                    "const": "BUDGET_EXCEEDED"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "refusals": {
+            "contains": {
+              "properties": {
+                "code": {
+                  "enum": [
+                    "INVALID_INPUT",
+                    "INPUT_LIMIT_EXCEEDED",
+                    "BUDGET_EXCEEDED"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "summary": {
+            "const": null
+          },
+          "evidence": {
+            "maxProperties": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "summary": {
+            "type": "object"
+          },
+          "evidence": {
+            "minProperties": 1
+          }
+        }
+      }
+    }
+  ]
+}

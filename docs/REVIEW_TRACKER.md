@@ -113,3 +113,12 @@ Core baseline `169e3e6`. Run `mvn -B -Dtest=GcFixtureBlindTest test` and the GC 
 | GC-NEG-06 | Reject cross-file growth | PID mismatch | `READY_FOR_REVIEW` |
 | GC-NEG-07 | Default and explicit redaction vs unredacted control | Four synthetic markers | `READY_FOR_REVIEW` |
 | GC-NEG-08 | Exact compact byte count and input refusal | 900-byte output and 100-byte input limits | `READY_FOR_REVIEW` |
+
+## Phase 3 offline profiles (T5)
+
+| ID | Review target | Evidence | Status |
+| --- | --- | --- | --- |
+| FLAME-BT-01 | Recursive inclusive counts, leaf weights, mandatory metadata and evidence spans | `fixtures/flame/recursive.folded`, `ProfileBlindTest` | `READY_FOR_REVIEW` |
+| HISTO-BT-01 | Ranked descriptors, both totals and retention refusal | `fixtures/histo/arrays.txt`, `fixtures/histo/mismatch.txt` | `READY_FOR_REVIEW` |
+| PROFILE-NEG-01 | Malformed input, redaction controls, input limits and overflow | Both malformed fixtures, `ProfileBlindTest`, `ProfileUnitTest` | `READY_FOR_REVIEW` |
+| PROFILE-NEG-02 | Exact byte accounting, evidence closure, compact refusals and strict schemas | Phase 3 CI fixture step and validator mutations | `READY_FOR_REVIEW` |
