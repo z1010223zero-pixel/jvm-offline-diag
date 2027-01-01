@@ -21,9 +21,17 @@ public final class ProfileAnalyzer {
         return analyze(path, event, unit, top, redact, cap, maxBytes, maxLines, 0, line -> false);
     }
 
+    public record AnalyzedProfile(ProfileReport report, String observedPid) {}
+
     public ProfileReport analyze(Path path, String event, String unit, int top, boolean redact,
                                  int cap, long maxBytes, int maxLines, int index,
                                  java.util.function.Predicate<String> header) throws IOException, NoSuchAlgorithmException {
+        return analyzeWithMetadata(path, event, unit, top, redact, cap, maxBytes, maxLines, index, header).report();
+    }
+
+    public AnalyzedProfile analyzeWithMetadata(Path path, String event, String unit, int top, boolean redact,
+                                               int cap, long maxBytes, int maxLines, int index,
+                                               java.util.function.Predicate<String> header) throws IOException, NoSuchAlgorithmException {
         boolean leading = true;
         boolean flame = event != null;
         String source = (flame ? "f" : "h") + index;
@@ -34,6 +42,7 @@ public final class ProfileAnalyzer {
         int lines = 0;
         String hash = null;
         Summary summary = null;
+        String observedPid = null;
         if (size > maxBytes) {
             refusals.add(LIMIT);
         } else {
@@ -60,6 +69,7 @@ public final class ProfileAnalyzer {
                     hash = HexFormat.of().formatHex(digest.digest());
                     summary = flame ? stacks.summarize(event, unit, top, redact, evidence)
                             : histogram.summarize(evidence);
+                    if (!flame) observedPid = histogram.nativePid();
                     if (summary instanceof Histo h && !h.totals_reconciled()) {
                         refusals.add(new Refusal("TOTAL_MISMATCH", "Row sums differ from Total. Verify capture completeness."));
                     }
@@ -73,7 +83,7 @@ public final class ProfileAnalyzer {
                 refusals, summary, evidence.retain(summary), null, flame ? null : false);
         var result = fit(report, evidence, cap);
         ProfileSemanticValidator.validate(result, cap, length(result));
-        return result;
+        return new AnalyzedProfile(result, summary != null ? observedPid : null);
     }
 
     private int length(ProfileReport report) throws IOException {

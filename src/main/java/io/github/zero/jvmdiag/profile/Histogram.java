@@ -13,6 +13,7 @@ final class Histogram {
     private long instances, bytes, previousBytes = Long.MAX_VALUE;
     private int totalLine, rowCount;
     private boolean matched, header, pidSeen;
+    private String nativePid;
 
     void accept(String line, int number, int top, boolean redact, EvidenceIndex evidence) {
         if (totalLine != 0) throw new IllegalArgumentException();
@@ -20,6 +21,7 @@ final class Histogram {
             // jcmd GC.class_histogram prints the target PID before the table.
             if (!pidSeen && line.matches("[1-9]\\d{0,9}:")) {
                 pidSeen = true;
+                nativePid = line.substring(0, line.length() - 1);
                 return;
             }
             if (!HEADER.matcher(line).matches()) throw new IllegalArgumentException();
@@ -48,6 +50,10 @@ final class Histogram {
         bytes = Math.addExact(bytes, size);
         if (rank <= top) rows.add(new Row(rank, count, size, Redactor.redact(row.group(4), redact),
                 evidence.range(number, number)));
+    }
+
+    String nativePid() {
+        return nativePid;
     }
 
     Histo summarize(EvidenceIndex evidence) {

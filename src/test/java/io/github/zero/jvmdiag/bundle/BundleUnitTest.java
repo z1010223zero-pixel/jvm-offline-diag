@@ -116,4 +116,87 @@ class BundleUnitTest {
             }
         }
     }
+
+    @Test void nativeHistogramPidReconcilesConsistentConflictingAndMissingInBothOrders(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception {
+        // DOT-024: native jcmd PID prefix in Histogram must reconcile privately with cross-artifact declarations.
+        String jstackContent = """
+                # host=node-24
+                # jvm_instance_id=jvm-24
+                # pid=42424
+                2026-01-01 10:30:00
+                Full thread dump OpenJDK 64-Bit Server VM (17.0.21.1 mixed mode):
+
+                "worker-1" #1 prio=5 tid=0x1001 nid=0x11 waiting for monitor entry
+                   java.lang.Thread.State: BLOCKED (on object monitor)
+                        at com.example.App.run(App.java:10)
+                        - waiting to lock <0x0000000700000002> (a java.lang.Object)
+                        - locked <0x0000000700000001> (a java.lang.Object)
+
+                "worker-2" #2 prio=5 tid=0x1002 nid=0x12 waiting for monitor entry
+                   java.lang.Thread.State: BLOCKED (on object monitor)
+                        at com.example.App.run(App.java:20)
+                        - waiting to lock <0x0000000700000001> (a java.lang.Object)
+                        - locked <0x0000000700000002> (a java.lang.Object)
+                """;
+        var jstack = java.nio.file.Files.writeString(tmp.resolve("threads.txt"), jstackContent);
+        String histoBase = """
+                # host=node-24
+                # jvm_instance_id=jvm-24
+                # capture_timestamp=2026-01-01T10:30:05Z
+                """;
+        String histoTable = """
+                num     #instances         #bytes  class name (module)
+                -------------------------------------------------------
+                   1:            10            640  com.example.App
+                Total            10            640
+                """;
+
+        var histoMatch = java.nio.file.Files.writeString(tmp.resolve("histo_match.txt"), histoBase + "42424:\n" + histoTable);
+        var histoConflict = java.nio.file.Files.writeString(tmp.resolve("histo_conflict.txt"), histoBase + "99999:\n" + histoTable);
+        var histoSelfConflict = java.nio.file.Files.writeString(tmp.resolve("histo_self_conflict.txt"),
+                histoBase + "# pid=42424\n99999:\n" + histoTable);
+        var histoMissing = java.nio.file.Files.writeString(tmp.resolve("histo_missing.txt"), histoBase + histoTable);
+
+        // 1. Consistent native PID in both CLI orders -> COMPARABLE + CO_OBSERVED_ARTIFACTS, no raw PID leak.
+        for (var args : java.util.List.of(
+                new String[]{"bundle", "--histo", histoMatch.toString(), "--jstack", jstack.toString()},
+                new String[]{"bundle", "--jstack", jstack.toString(), "--histo", histoMatch.toString()})) {
+            String rawJson = new String(run(0, args), java.nio.charset.StandardCharsets.UTF_8);
+            var out = JSON.readTree(rawJson);
+            assertEquals("COMPARABLE", out.at("/comparability/status").asText());
+            assertEquals("CO_OBSERVED_ARTIFACTS", out.at("/signals/0/code").asText());
+            assertEquals(2, out.get("reports").size());
+            assertFalse(rawJson.contains("42424"), "Private PID must not leak into bundle output");
+        }
+
+        // 2. Conflicting native PID (vs jstack #pid=42424 AND vs same-file #pid=42424) in both CLI orders ->
+        //    INCOMPARABLE, CROSS_ARTIFACT_INCOMPARABLE, zero signals, child reports preserved, no raw PID leak.
+        for (var badHisto : java.util.List.of(histoConflict, histoSelfConflict)) {
+            for (var args : java.util.List.of(
+                    new String[]{"bundle", "--histo", badHisto.toString(), "--jstack", jstack.toString()},
+                    new String[]{"bundle", "--jstack", jstack.toString(), "--histo", badHisto.toString()})) {
+                String rawJson = new String(run(0, args), java.nio.charset.StandardCharsets.UTF_8);
+                var out = JSON.readTree(rawJson);
+                assertEquals("INCOMPARABLE", out.at("/comparability/status").asText());
+                assertEquals("CROSS_ARTIFACT_INCOMPARABLE", out.at("/refusals/0/code").asText());
+                assertTrue(out.get("signals").isEmpty());
+                assertEquals(2, out.get("reports").size());
+                assertFalse(rawJson.contains("42424"), "Private declared PID must not leak");
+                assertFalse(rawJson.contains("99999"), "Private native histogram PID must not leak");
+            }
+        }
+
+        // 3. Missing native PID on histo + declared PID on jstack in both CLI orders -> COMPARABLE, no raw PID leak.
+        for (var args : java.util.List.of(
+                new String[]{"bundle", "--histo", histoMissing.toString(), "--jstack", jstack.toString()},
+                new String[]{"bundle", "--jstack", jstack.toString(), "--histo", histoMissing.toString()})) {
+            String rawJson = new String(run(0, args), java.nio.charset.StandardCharsets.UTF_8);
+            var out = JSON.readTree(rawJson);
+            assertEquals("COMPARABLE", out.at("/comparability/status").asText());
+            assertEquals("CO_OBSERVED_ARTIFACTS", out.at("/signals/0/code").asText());
+            assertEquals(2, out.get("reports").size());
+            assertFalse(rawJson.contains("42424"), "Private PID must not leak");
+        }
+    }
 }

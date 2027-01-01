@@ -71,9 +71,10 @@ public final class BundleAnalyzer {
                     boolean flame = kind.equals("flame");
                     for (int i = 0; i < files.size(); i++) {
                         Path path = files.get(i);
-                        add(reports, gate, List.of(snaps.get(i)), new ProfileAnalyzer(mapper).analyze(path,
+                        var analyzed = new ProfileAnalyzer(mapper).analyzeWithMetadata(path,
                                 flame ? event : null, flame ? unit : null, 10, redact, inner,
-                                fileLimit, lines, i, Provenance::header));
+                                fileLimit, lines, i, Provenance::header);
+                        add(reports, gate, List.of(snaps.get(i)), analyzed.report(), analyzed.observedPid());
                     }
                 }
                 default -> throw new IllegalArgumentException("Unknown artifact");
@@ -104,8 +105,12 @@ public final class BundleAnalyzer {
     }
 
     private void add(ArrayNode reports, Provenance gate, List<Provenance.Snapshot> snaps, Object report) {
+        add(reports, gate, snaps, report, null);
+    }
+
+    private void add(ArrayNode reports, Provenance gate, List<Provenance.Snapshot> snaps, Object report, String observedPid) {
         JsonNode tree = mapper.valueToTree(report);
-        gate.add(tree, snaps);
+        gate.add(tree, snaps, observedPid);
         reports.add(tree);
     }
 

@@ -40,7 +40,8 @@ final class Provenance {
     private boolean conflict, missing;
 
     record Snapshot(String sha256, long byteSize, int lineCount, boolean limitExceeded,
-                    List<Map.Entry<String, String>> identityHeaders, List<String> timestampHeaders) {}
+                    List<Map.Entry<String, String>> identityHeaders, List<String> timestampHeaders,
+                    String nativePid) {}
 
     static boolean header(String line) {
         return HEADER.matcher(line).matches();
@@ -50,7 +51,7 @@ final class Provenance {
     static Snapshot capture(Path path, String kind, long maxFileBytes, int maxLines) throws IOException {
         long statSize = Files.size(path);
         if (statSize > maxFileBytes) {
-            return new Snapshot(null, statSize, 0, true, List.of(), List.of());
+            return new Snapshot(null, statSize, 0, true, List.of(), List.of(), null);
         }
         MessageDigest digest;
         try {
@@ -63,6 +64,7 @@ final class Provenance {
         long totalBytes = 0;
         int lineCount = 0;
         boolean inHeader = true;
+        String nativePid = null;
         try (var raw = new DigestInputStream(Files.newInputStream(path), digest) {
             long count;
             boolean overflow;
@@ -93,13 +95,16 @@ final class Provenance {
             while ((line = reader.readLine()) != null) {
                 lineCount++;
                 if (raw.overflow || lineCount > maxLines) {
-                    return new Snapshot(null, raw.count, lineCount - 1, true, List.of(), List.of());
+                    return new Snapshot(null, raw.count, lineCount - 1, true, List.of(), List.of(), null);
                 }
                 if (inHeader) {
                     String trimmed = line.strip();
                     if (trimmed.isEmpty()) continue;
                     if (!trimmed.startsWith("#")) {
                         if (kind.equals("jstack") && !trimmed.startsWith("\"")) continue;
+                        if (kind.equals("histo") && trimmed.matches("[1-9]\\d{0,9}:")) {
+                            nativePid = trimmed.substring(0, trimmed.length() - 1);
+                        }
                         inHeader = false;
                         continue;
                     }
@@ -115,15 +120,19 @@ final class Provenance {
                 }
             }
             if (raw.overflow) {
-                return new Snapshot(null, raw.count, lineCount, true, List.of(), List.of());
+                return new Snapshot(null, raw.count, lineCount, true, List.of(), List.of(), null);
             }
             totalBytes = raw.count;
         }
         String sha256 = HexFormat.of().formatHex(digest.digest());
-        return new Snapshot(sha256, totalBytes, lineCount, false, List.copyOf(idHeaders), List.copyOf(tsHeaders));
+        return new Snapshot(sha256, totalBytes, lineCount, false, List.copyOf(idHeaders), List.copyOf(tsHeaders), nativePid);
     }
 
     void add(JsonNode report, List<Snapshot> snapshots) {
+        add(report, snapshots, null);
+    }
+
+    void add(JsonNode report, List<Snapshot> snapshots, String observedPid) {
         String kind = report.path("source_type").asText();
         kinds.add(kind);
         conflict |= "INCOMPARABLE".equals(report.at("/comparability/status").asText());
@@ -175,6 +184,11 @@ final class Provenance {
             for (var ts : snap.timestampHeaders()) {
                 clock(ts, present);
             }
+            if (snap.nativePid() != null && observedPid != null && !snap.nativePid().equals(observedPid)) {
+                conflict = true;
+            }
+            String nativeId = observedPid != null ? observedPid : snap.nativePid();
+            if (nativeId != null) identity("pid", nativeId, present);
             if (input.hasNonNull("pid")) identity("pid", input.get("pid").asText(), present);
             for (String key : List.of("dump_timestamp", "first_timestamp", "last_timestamp"))
                 if (input.hasNonNull(key)) clock(input.get(key).asText(), present);

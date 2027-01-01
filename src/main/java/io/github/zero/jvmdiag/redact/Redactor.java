@@ -46,8 +46,11 @@ public final class Redactor {
             "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)");
 
     private static final Pattern URL_PATTERN = Pattern.compile(
-            "(?i)\\b(?:https?|jdbc(?::|%3a)[a-z0-9:]+|redis|rediss|amqp|amqps|mongodb(?:(?:\\+|%2b)srv)?|mysql|postgresql|postgres|ftp|sftp|ssh|ws|wss)"
-                    + "(?::|%3a)(?://|%2f%2f)[^\\s\"'<>\\]\\)\\}]+");
+            "(?i)\\b(?:https?|file|jdbc(?::|%3a)[a-z0-9:]+|redis|rediss|amqp|amqps|mongodb(?:(?:\\+|%2b)srv)?|mysql|postgresql|postgres|ftp|sftp|ssh|ws|wss)"
+                    + "(?::|%3a)(?://|%2f%2f)[^\\s\"'<>\\]\\)\\};,]+");
+
+    private static final Pattern FILE_URI_PATH = Pattern.compile(
+            "(?i)\\b(?:jar:)?file:(?:/|%2f)[^\\s\"'<>\\]\\)\\};,]+");
 
     private static final Pattern USERINFO_URI = Pattern.compile(
             "(?i)//[^\\s/@:\"'<>]+:[^\\s/@:\"'<>]+@[^\\s\"'<>\\]\\)\\}]+");
@@ -73,11 +76,37 @@ public final class Redactor {
             "(?i)(?<![A-Za-z0-9_:])(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::"
                     + "(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?(?![A-Za-z0-9_:])");
 
+    private static final String REDACTED_PLACEHOLDER_TOKEN = "\\[REDACTED_[A-Z_]+\\]";
+
+    private static final String UNIX_ROOTS =
+            "(?:home|Users|root|var|opt|srv|data|app|etc|tmp|mnt|usr|proc|run|lib|lib64|bin|sbin|"
+                    + "media|Volumes|Library|Applications|private|workspace|workspaces|projects|"
+                    + "builds|code|deploy|releases|storage|logs|config|secrets|certs|keys|shared|"
+                    + "nfs|efs|exports|captures|backups)";
+
+    private static final String PATH_TAIL_ATOM =
+            "(?:" + REDACTED_PLACEHOLDER_TOKEN + "|[^\\s\"'<>\\]\\)\\};,])";
+
+    private static final Pattern QUOTED_UNIX_PATH_DQ = Pattern.compile(
+            "\"(/(?:" + UNIX_ROOTS + "/[^\"\\r\\n]+|(?:[^/\"\\r\\n\\s]+/){2,}[^\"\\r\\n]+))\"");
+
+    private static final Pattern QUOTED_UNIX_PATH_SQ = Pattern.compile(
+            "'(/(?:" + UNIX_ROOTS + "/[^'\\r\\n]+|(?:[^/'\\r\\n\\s]+/){2,}[^'\\r\\n]+))'");
+
+    private static final Pattern QUOTED_WIN_PATH_DQ = Pattern.compile(
+            "\"((?:[A-Za-z]:[\\\\/]|\\\\\\\\[^\\s\\\\/\"'\\r\\n]+[\\\\/])[^\"\\r\\n]+)\"");
+
+    private static final Pattern QUOTED_WIN_PATH_SQ = Pattern.compile(
+            "'((?:[A-Za-z]:[\\\\/]|\\\\\\\\[^\\s\\\\/\"'\\r\\n]+[\\\\/])[^'\\r\\n]+)'");
+
     private static final Pattern UNIX_PATH = Pattern.compile(
-            "/(?:home|Users|root|var|opt|srv|data|app|etc|tmp|mnt)/[\\p{L}\\p{N}._/-]+");
+            "(?<![\\p{L}\\p{N}_./])/(?:"
+                    + UNIX_ROOTS + "/" + PATH_TAIL_ATOM + "+"
+                    + "|(?:[\\p{L}\\p{N}._@+~$%#!^=&:-]+/){2,}" + PATH_TAIL_ATOM + "+)");
 
     private static final Pattern WIN_PATH = Pattern.compile(
-            "(?:[A-Za-z]:\\\\|\\\\\\\\[^\\s\\\\]+\\\\)[^\\s\"'<>\\})]+");
+            "(?<![\\p{L}\\p{N}_])(?:[A-Za-z]:[\\\\/]|\\\\\\\\[^\\s\\\\/\"'<>\\]\\)\\};,]+[\\\\/])"
+                    + PATH_TAIL_ATOM + "+");
 
     private static final Pattern HEAP_DUMP_PATH = Pattern.compile(
             "(-XX:HeapDumpPath=)(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s)]+)");
@@ -155,8 +184,9 @@ public final class Redactor {
         out = QUOTED_KEY_UNQUOTED_VAL_SECRET_KV.matcher(out).replaceAll("$1[REDACTED_SECRET]");
         out = redactCompositeCookieHeaders(out);
         out = redactCompositeAuthHeaders(out);
-        // 2. Full URLs and userinfo URIs before unquoted SECRET_KV so query-string secrets do not split URLs.
+        // 2. Full URLs, file URIs, and userinfo URIs before unquoted SECRET_KV so query-string secrets do not split URLs.
         out = URL_PATTERN.matcher(out).replaceAll("[REDACTED_URL]");
+        out = FILE_URI_PATH.matcher(out).replaceAll("[REDACTED_PATH]");
         out = USERINFO_URI.matcher(out).replaceAll("//[REDACTED_URL]");
         // 3. Unquoted secret key-values and standalone auth schemes (placeholder-safe so chained rules never leave ']').
         out = SECRET_KV.matcher(out).replaceAll("$1$2[REDACTED_SECRET]");
@@ -164,7 +194,15 @@ public final class Redactor {
             String scheme = m.group(1) != null ? m.group(1) : m.group(2);
             return scheme + " [REDACTED_SECRET]";
         });
-        // 4. Remaining standalone emails, JWTs, and known token prefixes.
+        // 4. Paths before email/IP/token matchers so inner emails, IPs, or tokens never fragment trailing path components.
+        out = HEAP_DUMP_PATH.matcher(out).replaceAll("$1[REDACTED_PATH]");
+        out = QUOTED_UNIX_PATH_DQ.matcher(out).replaceAll("\"[REDACTED_PATH]\"");
+        out = QUOTED_UNIX_PATH_SQ.matcher(out).replaceAll("'[REDACTED_PATH]'");
+        out = QUOTED_WIN_PATH_DQ.matcher(out).replaceAll("\"[REDACTED_PATH]\"");
+        out = QUOTED_WIN_PATH_SQ.matcher(out).replaceAll("'[REDACTED_PATH]'");
+        out = UNIX_PATH.matcher(out).replaceAll("[REDACTED_PATH]");
+        out = WIN_PATH.matcher(out).replaceAll("[REDACTED_PATH]");
+        // 5. Remaining standalone emails, JWTs, known token prefixes, IPs, and hosts.
         out = EMAIL_PATTERN.matcher(out).replaceAll("[REDACTED_EMAIL]");
         out = JWT_PATTERN.matcher(out).replaceAll("[REDACTED_SECRET]");
         out = KNOWN_TOKEN_PREFIX.matcher(out).replaceAll("[REDACTED_SECRET]");
@@ -172,9 +210,6 @@ public final class Redactor {
         out = IPV6_COMPRESSED.matcher(out).replaceAll("[REDACTED_IP]");
         out = IPV6_FULL.matcher(out).replaceAll("[REDACTED_IP]");
         out = HOST_FIELD.matcher(out).replaceAll("$1[REDACTED_HOST]");
-        out = HEAP_DUMP_PATH.matcher(out).replaceAll("$1[REDACTED_PATH]");
-        out = UNIX_PATH.matcher(out).replaceAll("[REDACTED_PATH]");
-        out = WIN_PATH.matcher(out).replaceAll("[REDACTED_PATH]");
         out = INTERNAL_HOST.matcher(out).replaceAll("[REDACTED_HOST]");
         return out;
     }
