@@ -11,7 +11,7 @@ public record ProfileReport(String schema_version, String tool_version, String s
                             List<Void> confirmed_facts, List<Void> signals, List<Void> parse_warnings) {
     ProfileReport(String type, boolean redact, boolean exceeded, List<Input> inputs, List<Refusal> refusals,
                   Summary summary, Map<String, Evidence> evidence, Truncation truncation, Boolean leak) {
-        this("1.0.0", "0.1.0-SNAPSHOT", type, redact, exceeded, inputs, refusals, summary,
+        this("1.0.0", "0.2.0", type, redact, exceeded, inputs, refusals, summary,
                 evidence, truncation, leak, List.of(), List.of(), List.of());
     }
 

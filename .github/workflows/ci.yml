@@ -20,8 +20,8 @@ jobs:
           java-version: '17'
           cache: maven
 
-      - name: Run Java 17 Maven tests
-        run: mvn -B test
+      - name: Test and package on Java 17
+        run: mvn -B package
 
       - name: Set up Python for Draft 2020-12 Schema validation
         uses: actions/setup-python@v5
@@ -30,6 +30,11 @@ jobs:
 
       - name: Install jsonschema
         run: pip install jsonschema
+
+      - name: Smoke-test the shaded CLI JAR
+        run: |
+          java -jar target/jvm-offline-diag-0.2.0.jar jstack fixtures/jstack/bt01_deadlock/dump1.txt > target/jstack-smoke.json
+          python3 scripts/validate_schema.py schemas/jstack-report-v1.1.json target/jstack-smoke.json
 
       - name: Validate bounded stress reports and embedded bundle reports
         run: |

@@ -27,7 +27,7 @@ public record JstackReport(
         @JsonProperty("parse_warnings") List<String> parseWarnings
 ) {
     public static final String SCHEMA_VERSION = "1.1.0";
-    public static final String TOOL_VERSION = "0.1.0-SNAPSHOT";
+    public static final String TOOL_VERSION = "0.2.0";
     public static final String SOURCE_TYPE = "jstack";
 
     public record TruncationSummary(
