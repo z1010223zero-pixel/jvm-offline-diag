@@ -31,6 +31,12 @@ jobs:
       - name: Install jsonschema
         run: pip install jsonschema
 
+      - name: Validate bounded stress reports and embedded bundle reports
+        run: |
+          for kind in gc flame histo bundle; do
+            python3 scripts/validate_schema.py "schemas/$kind-report-v1.json" "target/stress/$kind/"*.json
+          done
+
       - name: Run CLI on BT-01..BT-06 and negative fixtures and validate against JSON Schema v1.1.0
         run: |
           CP="target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)"

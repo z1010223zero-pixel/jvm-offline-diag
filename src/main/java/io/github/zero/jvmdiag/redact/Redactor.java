@@ -54,6 +54,10 @@ public final class Redactor {
     private static final Pattern EMAIL_PATTERN = Pattern.compile(
             "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b");
 
+    // Require a field label so dotted Java symbols remain useful evidence.
+    private static final Pattern HOST_FIELD = Pattern.compile(
+            "(?i)((?<![\\w.-])[\"']?(?:host|hostname|host_id)[\"']?[ \\t]*[:=][ \\t]*[\"']?)[a-z0-9_][a-z0-9_.-]*");
+
     private static final Pattern IPV4 = Pattern.compile(
             "\\b(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\b");
 
@@ -157,6 +161,7 @@ public final class Redactor {
         out = IPV4.matcher(out).replaceAll("[REDACTED_IP]");
         out = IPV6_COMPRESSED.matcher(out).replaceAll("[REDACTED_IP]");
         out = IPV6_FULL.matcher(out).replaceAll("[REDACTED_IP]");
+        out = HOST_FIELD.matcher(out).replaceAll("$1[REDACTED_HOST]");
         out = UNIX_PATH.matcher(out).replaceAll("[REDACTED_PATH]");
         out = WIN_PATH.matcher(out).replaceAll("[REDACTED_PATH]");
         return out;

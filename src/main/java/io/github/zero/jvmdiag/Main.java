@@ -171,9 +171,14 @@ public final class Main {
             out.write(utf8);
             out.flush();
             return 0;
-        } catch (BundleBudgetPruner.BudgetTooSmallException | GcBudgetPruner.BudgetTooSmallException | ProfileAnalyzer.BudgetTooSmallException e) {
+        } catch (BudgetPruner.BudgetTooSmallException | BundleBudgetPruner.BudgetTooSmallException
+                 | GcBudgetPruner.BudgetTooSmallException | ProfileAnalyzer.BudgetTooSmallException e) {
             err.println("Argument error: " + e.getMessage());
             return 2;
+        } catch (java.io.IOException e) {
+            // File-system exception messages can contain the entire input path.
+            err.println(redact ? "Error: I/O failure (" + e.getClass().getSimpleName() + ")" : "Error: " + e.getMessage());
+            return 1;
         } catch (Exception e) {
             err.println("Error: " + e.getMessage());
             return 1;
