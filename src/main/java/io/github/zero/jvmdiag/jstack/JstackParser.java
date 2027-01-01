@@ -43,10 +43,11 @@ public final class JstackParser {
     private static final Pattern TIMESTAMP_LINE = Pattern.compile("^(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})$");
     private static final Pattern JVM_INSTANCE_HEADER = Pattern.compile("^#\\s*jvm_instance_id\\s*=\\s*(\\S+)\\s*$");
     private static final Pattern CAPTURE_SESSION_HEADER = Pattern.compile("^#\\s*capture_session\\s*=\\s*(\\S+)\\s*$");
-    private static final Pattern THREAD_HEADER = Pattern.compile("^\"([^\"]+)\"\\s+(.*)$");
+    // HotSpot can print literal quotes inside names. Only the final quote ends the name.
+    private static final Pattern THREAD_HEADER = Pattern.compile("^\"(.+)\"\\s+([^\"]*)$");
     // Structural HotSpot virtual-thread and mounted-carrier markers (never match arbitrary thread/app names).
     private static final Pattern COMPACT_VIRTUAL_HEADER = Pattern.compile(
-            "^#\\d+\\s+\"[^\"]*\"\\s+virtual\\b|^VirtualThread\\[#[^\\]]+\\]");
+            "^#\\d+\\s+\".*\"\\s+virtual\\b[^\"]*$|^VirtualThread\\[#[^\\]]+\\]");
     private static final Pattern VIRTUAL_HEADER_META = Pattern.compile(
             "(?:^|\\s)virtual\\b|\\bmounted on\\b|\\(carrier\\)|\\bcarrier\\b",
             Pattern.CASE_INSENSITIVE);
@@ -62,9 +63,9 @@ public final class JstackParser {
     private static final Pattern WAITING_TO_LOCK = Pattern.compile("^\\s+-\\s+waiting to lock\\s+<(0x[0-9a-fA-F]+)>");
     private static final Pattern PARKING_TO_WAIT = Pattern.compile("^\\s+-\\s+parking to wait for\\s+<(0x[0-9a-fA-F]+)>");
     private static final Pattern OWNABLE_SYNC_LOCK = Pattern.compile("^\\s+-\\s+<(0x[0-9a-fA-F]+)>");
-    private static final Pattern DEADLOCK_THREAD_LINE = Pattern.compile("^\"([^\"]+)\":\\s*$");
+    private static final Pattern DEADLOCK_THREAD_LINE = Pattern.compile("^\"(.+)\":\\s*$");
     private static final Pattern DEADLOCK_WAIT_OBJECT = Pattern.compile("(?:object|ownable synchronizer)\\s+(0x[0-9a-fA-F]+)");
-    private static final Pattern DEADLOCK_HELD_BY = Pattern.compile("which is held by \"([^\"]+)\"");
+    private static final Pattern DEADLOCK_HELD_BY = Pattern.compile("which is held by \"(.+)\"");
 
     public static class InputLimitExceededException extends IOException {
         private final String sourceFileId;
@@ -272,10 +273,9 @@ public final class JstackParser {
                 }
 
                 Matcher th = THREAD_HEADER.matcher(line);
-                boolean quotedHeader = th.matches() && (line.contains("tid=") || line.contains("nid=")
-                        || line.contains("prio=") || VIRTUAL_HEADER_META.matcher(th.group(2)).find());
-                boolean virtualHeader = compactVirtual
-                        || (quotedHeader && VIRTUAL_HEADER_META.matcher(th.group(2)).find());
+                String rest = th.matches() ? th.group(2) : "";
+                boolean virtualHeader = compactVirtual || VIRTUAL_HEADER_META.matcher(rest).find();
+                boolean quotedHeader = rest.contains("tid=") || rest.contains("nid=") || rest.contains("prio=");
                 if (virtualHeader || quotedHeader) {
                     seenThreadBody = true;
                     if (inThread) {
@@ -293,7 +293,6 @@ public final class JstackParser {
                     inThread = true;
                     inOwnableSync = false;
                     curName = th.group(1);
-                    String rest = th.group(2);
                     curTid = extractGroup1(TID_PATTERN, rest);
                     curNid = extractGroup1(NID_PATTERN, rest);
                     curState = inferInlineState(rest);
