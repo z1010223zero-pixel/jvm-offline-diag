@@ -18,7 +18,7 @@ public final class BundleAnalyzer {
     public ObjectNode analyze(Map<String, List<Path>> groups, String event, String unit,
                               boolean redact, int cap, long fileLimit, int lines)
             throws IOException, NoSuchAlgorithmException {
-        var root = mapper.createObjectNode().put("schema_version", "1.0.0").put("tool_version", "0.1.0-SNAPSHOT")
+        var root = mapper.createObjectNode().put("schema_version", "1.0.0").put("tool_version", "0.2.0")
                 .put("source_type", "bundle").put("redacted", redact).put("leak_confirmed", false)
                 .put("budget_exceeded", false);
         root.putArray("confirmed_facts");

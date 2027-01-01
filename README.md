@@ -1,45 +1,86 @@
 # jvm-offline-diag
 
-Local, offline, deterministic JVM diagnostic parser CLI + Agent Skill.
+[![GitHub Release target v0.2.0](https://img.shields.io/badge/GitHub_Release-target_v0.2.0-blue)](https://github.com/z1010223zero-pixel/jvm-offline-diag/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/z1010223zero-pixel/jvm-offline-diag/ci.yml?branch=main&label=CI)](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/workflows/ci.yml)
+![Java 17+](https://img.shields.io/badge/Java-17%2B-orange)
+[![174+ Tests](https://img.shields.io/badge/Tests-174%2B-brightgreen)](src/test)
+![Zero-Attach Offline](https://img.shields.io/badge/Zero--Attach-Offline-teal)
+![License unspecified](https://img.shields.io/badge/License-unspecified-lightgrey)
 
-Built for restricted/intranet environments where online JVM attach (`jcmd`/Arthas) is prohibited or risky and heavy heap dump tooling (Eclipse MAT) is unnecessary for first-pass triage. The CLI parses offline diagnostic artifacts into a compact, strongly typed JSON evidence contract that Coding Agents (Claude Code, OpenCode, Cursor, GitHub Copilot, etc.) consume alongside local source code.
+**Turn saved JVM diagnostics into JSON you can trace back to the original lines.**
+Check a deadlock, inspect G1 pauses, rank hot frames or compare a profile with a class histogram.
+The CLI runs locally without attaching to a JVM, starting a daemon or uploading captures.
 
-## Core Positioning
+## 30-second Quickstart
 
-`jvm-offline-diag` does **not** claim to be the first Agent-oriented JVM diagnostic tool (existing tools such as TDA and Arthas's Agent-friendly outputs already explore parts of this space). Its focus is narrower and stricter:
-
-1. **Zero daemon / zero online attach**: Pure local CLI + standard `SKILL.md`, no persistent MCP server or background service.
-2. **Unified, traceable evidence contract**: Every fact or signal points to a stable `evidence_id` with source file ID, timestamp, and raw line range (`[start, end]`) that remains auditable after redaction, enforced by a post-prune `SemanticValidator`.
-3. **Strict separation of facts, signals, and refusals**: Deterministic rules separate verified facts (`confirmed_facts`) from non-conclusive signals (`signals`) and explicitly refuse to diagnose when evidence is missing or dumps are incomparable (`refusals`).
-
-## Build, Runtime & Input Matrix
-
-- **CLI Build & Runtime**: Java 17 (`maven.compiler.release=17`, Maven 3.8+).
-- **Phase 1 Supported Inputs**: HotSpot JDK 17 / JDK 21 **traditional platform-thread** `jstack -l` dumps.
-- **Explicit Phase 1 Limitation**: Does **not** support Java 21 virtual thread lock/pinning detection.
-- **Phase 2 review target**: HotSpot JDK 17 Unified G1 logs (`-Xlog:gc*`). The [fixture pack](fixtures/gc/README.md) includes two HotSpot 21.0.2 captures and synthetic cases. JDK 17 GC capture verification remains open. These examples do not extend GC support to JDK 21.
-- **Phase 3 inputs** include folded stacks with explicit metadata and offline HotSpot class histograms. Both fixture sets are synthetic.
-
-## Quick Start & Reproducible Verification
+Run the shaded JAR with **Java 17+**. To try the bundled fixtures, build once from the repository root with Maven 3.8+ and a JDK, then run these commands from `target/`. The first build may need to download dependencies.
 
 ```bash
-# Run unit and offline blind tests for all five commands
-mvn -B test
+mvn -B clean package
+cd target
+java -jar jvm-offline-diag-0.2.0.jar jstack ../fixtures/jstack/bt01_deadlock/dump1.txt > jstack.json
+java -jar jvm-offline-diag-0.2.0.jar gc ../fixtures/gc/gc_bt02_growth_g1/gc.log > gc.json
+java -jar jvm-offline-diag-0.2.0.jar flame ../fixtures/flame/recursive.folded --event cpu --unit samples > flame.json
+java -jar jvm-offline-diag-0.2.0.jar histo ../fixtures/histo/arrays.txt > histo.json
+java -jar jvm-offline-diag-0.2.0.jar bundle --jstack ../fixtures/bundle/threads.txt --gc ../fixtures/bundle/incident.log --flame ../fixtures/bundle/profile.folded --flame-event cpu --flame-unit samples --histo ../fixtures/bundle/classes.txt --max-bytes 32768 > bundle.json
+cd ..
+```
 
-# Run CLI on a real deadlock fixture
-CP="target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)"
-java -cp "$CP" io.github.zero.jvmdiag.Main jstack fixtures/jstack/bt01_deadlock/dump1.txt > target/jstack.json
-java -cp "$CP" io.github.zero.jvmdiag.Main gc fixtures/gc/gc_bt02_growth_g1/gc.log > target/gc.json
-java -cp "$CP" io.github.zero.jvmdiag.Main flame fixtures/flame/recursive.folded --event cpu --unit samples > target/flame.json
-java -cp "$CP" io.github.zero.jvmdiag.Main histo fixtures/histo/arrays.txt > target/histo.json
+For an offline machine, copy only **`target/jvm-offline-diag-0.2.0.jar`** and supply your own local paths. Maven Shade keeps the unbundled build as `original-*.jar`.
 
-# Validate CLI JSON outputs against JSON Schema (Draft 2020-12)
+### What did the JVM actually report?
+
+In the first example the JVM explicitly reports a deadlock. Follow `ev-d1-dl1` to lines 162–187 of the dump. Here are selected fields from the redacted `jstack.json` (one evidence entry shown).
+
+```json
+{
+  "redacted": true,
+  "confirmed_facts": [{
+    "code": "JVM_REPORTED_DEADLOCK",
+    "evidence_ids": ["ev-d1-dl1", "ev-d1-t11", "ev-d1-t12"]
+  }],
+  "signals": [],
+  "refusals": [],
+  "evidence": {
+    "ev-d1-dl1": {
+      "evidence_id": "ev-d1-dl1",
+      "source_file_id": "d1",
+      "raw_line_range": [162, 187]
+    }
+  }
+}
+```
+
+**Check `refusals` even on exit 0.** Treat `signals` as leads to investigate. Repeated stacks alone cannot confirm a deadlock. See the [incident recipes](docs/CLI_RECIPES.md) for exit codes, input limits and a sharing checklist.
+
+## Coding Agent Skill
+
+Give **Claude Code, Cursor or OpenCode** the [workflow in `skill/SKILL.md`](skill/SKILL.md) as project context. For the fixture above, try this prompt from the repository root:
+
+> Follow skill/SKILL.md. Run the shaded JAR in target/ on fixtures/jstack/bt01_deadlock/dump1.txt with default redaction. Check source_type and schema_version. Cite evidence IDs, file IDs and line ranges for the lock cycle. Separate confirmed facts from signals and explain any refusals before suggesting source files to inspect.
+
+The CLI runs offline. A hosted agent may send reports and source code to its provider. Keep raw production captures private and review redacted output before sharing. **Phase 1 live Coding Agent E2E remains AUTHOR-RUN / PARTIAL.**
+
+## Supported inputs and limits
+
+- **Threads** — HotSpot JDK 17 and 21 platform-thread `jstack -l` dumps. JDK 21 virtual-thread markers trigger an `INSUFFICIENT_EVIDENCE` refusal for virtual-thread lock ownership, deadlocks and pinning.
+- **GC** — The review target is HotSpot JDK 17 Unified G1 (`-Xlog:gc*`). JDK 17 capture verification remains open. The two HotSpot 21.0.2 captures in the [fixture pack](fixtures/gc/README.md) do not establish JDK 21 GC support.
+- **Profiles and heap** — Folded stacks with explicit metadata and HotSpot class histograms. Both fixture sets are synthetic. For retained size, dominators or paths to GC roots, open an authorized `.hprof` locally in **Eclipse MAT**.
+
+<details>
+<summary>Validate the five Quickstart reports locally</summary>
+
+From the repository root with Python 3 and `jsonschema` installed:
+
+```bash
 python3 scripts/validate_schema.py schemas/jstack-report-v1.1.json target/jstack.json
-python3 scripts/validate_schema.py schemas/gc-report-v1.json target/gc.json
-python3 scripts/validate_schema.py schemas/flame-report-v1.json target/flame.json
-python3 scripts/validate_schema.py schemas/histo-report-v1.json target/histo.json
+for kind in gc flame histo bundle; do
+  python3 scripts/validate_schema.py "schemas/$kind-report-v1.json" "target/$kind.json"
+done
 python3 scripts/verify_schema_compat.py --v10-schema schemas/jstack-report-v1.json --v11-schema schemas/jstack-report-v1.1.json --v11-sample target/jstack.json
 ```
+
+</details>
 
 ## Reading a GC report
 
@@ -58,14 +99,7 @@ Exit 0 includes JSON refusals. Malformed, empty or overflowing input yields `INV
 
 ## Correlating offline artifacts
 
-Run this [synthetic incident](fixtures/bundle/README.md) with the Quick Start classpath.
-
-```bash
-java -cp "$CP" io.github.zero.jvmdiag.Main bundle --jstack fixtures/bundle/threads.txt \
-  --gc fixtures/bundle/incident.log --flame fixtures/bundle/profile.folded \
-  --flame-event cpu --flame-unit samples --histo fixtures/bundle/classes.txt > target/bundle.json
-python3 scripts/validate_schema.py schemas/bundle-report-v1.json target/bundle.json
-```
+The Quickstart combines four captures from a [synthetic incident](fixtures/bundle/README.md).
 
 Supply one or more files per selected flag. Preserve dump and GC rotation order. Each folded file and histogram gets its own report. Folded inputs must share one recorded event and unit. Missing input or invalid options exit 2. The standard `--redact` (default), `--no-redact`, `--max-file-bytes`, `--max-lines` and `--max-bytes` options apply. The 12,288-byte default covers the entire bundle. If it cannot fit, a compact refusal withholds reports and dependent links together. Increase the budget for large incidents.
 
@@ -88,4 +122,4 @@ Supply one or more files per selected flag. Preserve dump and GC rotation order.
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) — Phased delivery plan (Phase 1 `jstack` -> Phase 2 JDK 17 Unified G1 -> Phase 3 Folded Flame Graph / `histo` / `bundle`).
 - [`schemas/jstack-report-v1.1.json`](schemas/jstack-report-v1.1.json) — Active strict JSON Schema (Draft 2020-12, `schema_version: 1.1.0`) for Phase 1 `jstack` output (adds required `comparability.identity_provenance`).
 - [`schemas/jstack-report-v1.json`](schemas/jstack-report-v1.json) — Frozen `1.0.0` JSON Schema kept immutable for backwards-compatibility verification.
-- [`skill/SKILL.md`](skill/SKILL.md) — Agent workflows for jstack 1.1.0, gc 1.0.0, flame 1.0.0 and histo 1.0.0.
+- [`skill/SKILL.md`](skill/SKILL.md) — Agent workflows for jstack 1.1.0, gc 1.0.0, flame 1.0.0, histo 1.0.0 and bundle 1.0.0.
