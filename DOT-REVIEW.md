@@ -409,3 +409,13 @@ DOT024 P1 OPEN：原生jcmd PID仍仅pidSeen，Provenance捕获未核对该声�
 - **DOT-026 P2 PARTIAL**：JstackParser:47–49,68–70 DOTALL及空名称支持修复已知合法Unicode名称/引号/footer；:360–370增加不识别头的隔离。JstackEdgeAndLockGraphMatrixTest:221–276 合成双线程死锁及闭合引号异常头面向聚合事实/状态的负控通过。尚需更完整的异常头边界与各线程原始证据、ID、状态、锁归属的独立断言，确保无法识别的头不会把后续栈归入上一线程。部分通过，未知头隔离残余并非本轮新增生产故障；未执行额外反例。
 
 DOT001–025原状态除上述三项限定通过外不变，#1–7维持限定结案；独立Phase2/3与真实Coding Agent E2E仍未完成，旧v0.2.0 tag与资产摘要未变，不含本轮修复。仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
+
+
+## 审核记录 037 · 2027-01-02（UTC+8） — Malformed header isolation
+
+审核对象：main `d6b87bbe1065866e4fb498746d9857f6a15113fc`（相对036向前2、落后0，3文件）。独立模型 GPT-6.2 Astra Ultra。[CI53210308528](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53210308528)，JDK17 job164777390394 和 JDK21 job164777390519 各405/405，零失败/错误/跳过；EdgeAndLockGraphMatrixTest各37/37。JDK17 9输入/12负控，JDK21 13输入（含1派生）/20负控及真实VT carrier控制通过。artifact18429703011/17289B SHA256 6508ac5ffc1af63d382d9db888469f6119b349ded9f064e9b67943172ebac966（元数据、日志，未解包）。
+
+- **DOT-026 P2 VERIFIED（规定的物理行名称及异常头隔离范围）**：JstackParser:316–394先识别合法平台/VT、已知fiber标志等；其余非空白且不缩进的边界在收集后续栈/锁前结束上一个平台线程、清除ownable-sync状态、记录warning。JstackEdgeAndLockGraphMatrixTest:221–267对合法空名、内引号及Unicode物理行分隔字符的双线程事实新增独立证据归属、nid、原行范围、锁引用断言；:270–335六类异常头（含缺末引号、缺ID、compact和无引号）直接检查前后线程ID、状态、框架栈、monitor/ownable及前一线程原始行范围、警告；analyzer与semantic validator拒绝虚假死锁，状态计数各1。补齐036残余，双JDK CI通过。六个异常样本不是独立外部CLI实测；真实采集CLI控制另行通过。该保守边界会舍弃非标准未缩进续行，不宣称任意损坏/缩进变换输入或所有JVM方言的完备归属。
+- DOT017/020/025 tracker同步与独立036限定VERIFIED一致；DOT001–026现有约定范围均限定VERIFIED，#1–7维持结案。未见本diff确定新增P1/P2。独立Phase2/3和真实Coding Agent E2E仍未完成，旧v0.2.0 tag与资产摘要不变，不含后续修复。
+
+仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
