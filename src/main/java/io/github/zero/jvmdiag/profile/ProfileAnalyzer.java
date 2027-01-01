@@ -49,6 +49,7 @@ public final class ProfileAnalyzer {
                         break;
                     }
                     lines++;
+                    if (line.indexOf('\0') >= 0) throw new IllegalArgumentException();
                     if (line.isBlank()) continue;
                     if (leading && header.test(line.strip())) continue;
                     leading = false;

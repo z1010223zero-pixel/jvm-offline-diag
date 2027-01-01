@@ -31,7 +31,10 @@ final class Provenance {
         int index = 0;
         for (var input : report.path("inputs")) {
             Path path = files.get(index++);
-            if (!input.path("file_hash_sha256").isTextual()) {
+            // A strict header re-read can turn a corrupt GC child's refusal into a
+            // bundle I/O error depending on where the decoder encounters bad bytes.
+            if (!input.path("file_hash_sha256").isTextual()
+                    || kind.equals("gc") && input.path("detected_log_format").asText().equals("UNKNOWN")) {
                 missing = true;
                 continue;
             }

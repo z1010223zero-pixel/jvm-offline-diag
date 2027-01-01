@@ -126,7 +126,7 @@ public final class Main {
                     case "--max-lines" -> maxLines = parsePositiveInt(arg, requireValue(args, ++i, arg));
                     default -> {
                         if (arg.startsWith("-")) {
-                            err.println("Unknown option: " + arg);
+                            err.println("Unknown option");
                             return 2;
                         }
                         if (bundle) throw new IllegalArgumentException(usage);
@@ -134,6 +134,9 @@ public final class Main {
                     }
                 }
             }
+        } catch (java.nio.file.InvalidPathException e) {
+            err.println("Argument error: Invalid input path");
+            return 2;
         } catch (IllegalArgumentException e) {
             err.println("Argument error: " + e.getMessage());
             return 2;
@@ -196,11 +199,11 @@ public final class Main {
         try {
             int val = Integer.parseInt(raw);
             if (val <= 0) {
-                throw new IllegalArgumentException(option + " must be > 0, got: " + raw);
+                throw new IllegalArgumentException(option + " must be > 0");
             }
             return val;
         } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("Invalid integer for " + option + ": " + raw);
+            throw new IllegalArgumentException("Invalid integer for " + option);
         }
     }
 
@@ -208,11 +211,11 @@ public final class Main {
         try {
             long val = Long.parseLong(raw);
             if (val <= 0) {
-                throw new IllegalArgumentException(option + " must be > 0, got: " + raw);
+                throw new IllegalArgumentException(option + " must be > 0");
             }
             return val;
         } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("Invalid integer for " + option + ": " + raw);
+            throw new IllegalArgumentException("Invalid integer for " + option);
         }
     }
 }
