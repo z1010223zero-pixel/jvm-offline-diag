@@ -11,6 +11,9 @@ import java.security.NoSuchAlgorithmException;
 import java.util.*;
 
 public final class BundleAnalyzer {
+    private static final String IDENTIFIER = "\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*+";
+    private static final java.util.regex.Pattern CLASS_NAME =
+            java.util.regex.Pattern.compile(IDENTIFIER + "(?:\\." + IDENTIFIER + ")*+");
     private final ObjectMapper mapper;
 
     public BundleAnalyzer(ObjectMapper mapper) { this.mapper = mapper; }
@@ -90,7 +93,7 @@ public final class BundleAnalyzer {
             if (observation(report) == null) continue;
             for (var row : report.at("/summary/top_classes")) {
                 String name = row.get("class_name").asText();
-                if (name.matches("[a-zA-Z_$][a-zA-Z0-9_$.]*"))
+                if (CLASS_NAME.matcher(name).matches())
                     classes.putIfAbsent(name, row.get("evidence_id").asText());
             }
         }
