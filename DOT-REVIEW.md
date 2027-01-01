@@ -365,3 +365,12 @@ DOT015/016 PARTIAL，DOT017/020 P1 OPEN、DOT018/019/022/023 P2 OPEN，原对应
 - **DOT-023 P2 VERIFIED（原名称类比误排除）**：LockAnalyzer:54–69,419–443正/负均按精确方法解析；JstackEdgeAndLockGraphMatrixTest:120–153 五种业务调用名称及3/4环正控、七种真实JDK方法名合成排除负控通过，非所有JUC和现场超时采集验收。
 
 DOT024 P1 OPEN：原生jcmd PID仍仅pidSeen，Provenance捕获未核对该声明；DOT025 P1 OPEN：本轮无路径脱敏对应修复，仅额外参数诊断测试。两项作者也登记下一轮，尚未独立验收。DOT021及DOT001–014保持限定VERIFIED、#1–7 CLOSED。真实Agent仍AUTHOR-RUN/PARTIAL，Phase2/3独立整体验收未完成。仅更新审计文档，未执行项目、触发CI、修改main/Issue/release。
+
+
+## 审核记录 033 · 2027-01-02（UTC+8） — Native histogram identity and path-redaction follow-up
+
+审核对象：main `998f2f5066f1d9dae1f40c7a0a1ade83838c4158`（相对032向前2、落后0，8文件）。独立模型 GPT-6.2 Astra Ultra。[CI 53157803969](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53157803969) JDK17 job164611290715/JDK21 job164611291116均329/329、零失败/错误/跳过；新增BundleUnitTest 1项（多个组合）及RedactorCrossSubcommandAndCliContractTest 10项。JDK21平台线程包18407974655/14941B SHA256 efb64316666b87e8dd5868cfa893c3b48e999f46e2695a2ee0a149fd5f7939d8（metadata/log，未解包）。旧v0.2.0 tag/资产摘要不变。
+
+- **DOT-024 P1 VERIFIED（原native histogram身份契约）**：Histogram:15–24,52–56记录实际解析值，ProfileAnalyzer:24–32,69–86由同次解析私下带出而不写入报告；BundleAnalyzer:71–78,105–115交给Provenance:95–108,184–193，在报告摘要/计数绑定之后核对原生观察与快照及身份声明。BundleUnitTest:119–198覆盖一致、跨输入及同输入矛盾、缺失原生PID，各两CLI顺序；一致及缺失控制保持原声明范围相关性，矛盾拒判、无相关信号、两个子报告保留，合成原生/声明值不出现在输出。有限通过，不证明声明必然来自同一物理JVM；不关闭DOT017子解析独立读取问题。
+- **DOT-025 P1 PARTIAL（原路径完整脱敏门槛未过）**：新规则及10个合成路径用例确实扩大覆盖（含不同盘符、URI、带空格、组件中其他敏感模式），五类独立/组合命令的原值可达与脱敏后首中尾标记多数按测试验证，含空格histo明确拒判而不是成功脱敏。原审计指出的合法路径边界类别并不在这十例内；当前实现对该边界仍有不完整遮蔽风险。需要针对原失败类别增加默认CLI全文JSON的合成回归：原值确实入报告，首/中/尾均被遮蔽，正常诊断标识不损失，独立及组合命令均覆盖；不能仅凭其他样本通过结案。静态复核，不曾执行原反例或发现真实信息泄漏；具体安全细节不公开。
+- DOT017/020 P1 PARTIAL不变：jstack解析同一字节绑定及真实JDK21 mounted carrier负控未改。DOT015/016/018/019/021/022/023和DOT001–014保留原限定VERIFIED，#1–7 CLOSED。真实Agent仍AUTHOR-RUN/PARTIAL，Phase2/3独立整体验收未完成。本轮无另立的新问题；仅维护审计文档，未运行源码、触发CI、改main/Issue/release。
