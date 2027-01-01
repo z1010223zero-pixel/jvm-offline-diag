@@ -55,6 +55,8 @@ In the first example the JVM explicitly reports a deadlock. Follow `ev-d1-dl1` t
 
 ## Coding Agent Skill
 
+See the [agent integration guide](docs/AGENT_INTEGRATION.md) for Claude Code, Cursor, OpenCode and optional MCP Context Shield pairing.
+
 Give **Claude Code, Cursor or OpenCode** the [workflow in `skill/SKILL.md`](skill/SKILL.md) as project context. For the fixture above, try this prompt from the repository root:
 
 > Follow skill/SKILL.md. Run the shaded JAR in target/ on fixtures/jstack/bt01_deadlock/dump1.txt with default redaction. Check source_type and schema_version. Cite evidence IDs, file IDs and line ranges for the lock cycle. Separate confirmed facts from signals and explain any refusals before suggesting source files to inspect.

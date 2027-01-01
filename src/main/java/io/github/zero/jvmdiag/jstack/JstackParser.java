@@ -149,6 +149,7 @@ public final class JstackParser {
                             "File " + sourceFileId + " line count exceeds limit " + maxLines);
                 }
 
+                if (line.indexOf('\0') >= 0) throw new IOException("Binary data in thread dump");
                 boolean virtualMarker = VIRTUAL.matcher(line).find();
                 virtualSeen |= virtualMarker;
                 if (!seenThreadBody) {
