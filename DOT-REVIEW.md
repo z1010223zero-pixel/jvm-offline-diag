@@ -303,3 +303,15 @@ Phase2 已合入原型，**独立验收未通过**；上述是静态证据及已
 - **DOT-019 P2 OPEN — histogram ranking contract.** Histogram:35–43仅检查连续rank，按输入前N行截取；ProfileSemanticValidator:50–61检查rank/行序和总量，但不校验bytes降序。合成合法外形表，rank1 1个16B、rank2 1个1600B、Total 2/1616；`--top 1`可将第一小项作为top_classes且总量正确。若契约限定HotSpot排序表，应拒绝乱序或显式重排真实字节降序并保留源行/原rank；对top截断之外的行也验证，同字节稳定排序正控、逆序/总量正确负控与真实HotSpot采样。静态未运行。
 
 DOT015/016源码与测试均未改，保持PARTIAL（单数字归属、数值ID和超限比较形态）；DOT001–014限定VERIFIED、#1–7 CLOSED。不得因绿CI或新功能合入认定Phase2/3整体验收完成。仅维护文档，未新增Issue、执行项目代码或发布。
+
+
+## 审核记录 028 · 2027-01-01（UTC+8） — v0.2.0 packaging and scope hardening
+
+审核对象：main `a93bde23b1599b5a38a5c8a2a152a8e9a338c75b`（相对027向前7、落后0，19文件）。独立模型 GPT-6.2 Astra Ultra。[CI 53091602665](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53091602665) JDK17 job164404203182、JDK21 job164404203421均174/174、零失败/跳过；新增18（GC比较4、VT7、stress7）。JDK17实际构建并运行shaded JAR jstack正控，5079B JSON Schema通过，额外10份有界合成报告（GC3/flame3/histo2/bundle2）Schema通过；JDK17/21 live平台线程验证分别9/12份原始输入（含派生）及12/18个变异拒判通过。JDK21 artifact18382362704/14925B SHA256 2ed8b5b53155c0c9740824bece2c45f1f1bd38d9974ec2a911343909d5a15c42（metadata/log，未解包）。新GC整文件按共享时钟排序、保留输入编号，时间空档和跨轮转重复摘要已有合成正负控，不能等价于通用轮转来源证明。
+
+[正式发布 v0.2.0](https://github.com/z1010223zero-pixel/jvm-offline-diag/releases/tag/v0.2.0)（非预发布，release506143452）annotated tag ba0d2f835bd8a121b7eda5e94840f80150c10b68 指向本次准确commit；JAR asset981925918/2541524B metadata SHA256 672c17ab37ecc0b9bb9f3b0a703028b1a41044d2f24909e9830626beb0511cb5，checksum asset981925919/94B metadata SHA256 4f12b5b1af0a1457682de31472ffc399e096580fa238efc60ba03cb153c47267。未独立下载/运行发布附件或比对实际字节。发布说明的“Phase 2 & 3 complete”应明确为功能实现范围，而非独立验收完成；DOT015/016及017–019原验收未满足。建议补充范围说明、后续版本修复，不重写已有release/tag。
+
+- **DOT-020 P1 OPEN — platform-thread exclusion must use structural evidence.** JstackParser:45–49,152–153的宽泛标记扫描与:260–275、296–300排除整个线程，:379–386还可能删除footer。普通平台线程名或应用类含与虚拟线程标记相同词汇时不等于确实是虚拟线程/载体，可能同时丢失平台线程和已存在的死锁证据。VirtualThreadScopeTest:28–69包含五种标记、近似类名与mounted carrier反例，但没有完全同名的正常平台线程/业务类正控。要求基于可信头部/帧结构而非任意子串，使用JDK17平台线程正常及真实死锁的合成命名变体（有/无footer）与JDK21实际mounted载体负控；保留原参与者及证据行，不能把未知范围誤判为平台锁或否定独立平台死锁。静态推导，未观察实际生产误诊。
+- **DOT-021 P2 OPEN — complete default stderr privacy acceptance.** Main.java 参数解析和分析阶段均应遵循默认脱敏；目前新测试仅覆盖文件读取失败。增加跨平台的合成无效输入路径/参数负控，固定不含原输入值的诊断消息、stdout为空及既定退出码，保留合法不存在文件的退出码1正控。未观察真实敏感信息泄漏，不声称全路径漏洞已经复现。
+
+DOT015/016 PARTIAL、DOT017 P1 OPEN、DOT018/019 P2 OPEN保持原验收（BundleAnalyzer仅改版本，Provenance/Histogram/两类semantic validator未修；新增直方图5000行等值压力正控不验证乱序）。DOT001–014限定VERIFIED、#1–7 CLOSED。Phase1真实Agent仍AUTHOR-RUN/PARTIAL，Phase2/3独立验收未完成。仅维护本审计文档，未运行项目代码、新建Issue或修改发布。
