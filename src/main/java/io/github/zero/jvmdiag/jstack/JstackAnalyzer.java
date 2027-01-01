@@ -160,6 +160,14 @@ public final class JstackAnalyzer {
                     List.of()
             ));
         }
+        for (ParsedDump dump : dumps) {
+            if (dump.virtualThreadMarkers()) {
+                refusals.add(new Refusal("INSUFFICIENT_EVIDENCE",
+                        dump.sourceFileId() + ": Cannot infer virtual-thread locks, deadlocks or pinning "
+                                + "from a platform-thread dump.",
+                        List.of("virtual_thread_lock_ownership"), List.of()));
+            }
+        }
         refusals.addAll(lockRes.refusals());
         refusals.addAll(poolRes.refusals());
 

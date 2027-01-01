@@ -42,6 +42,11 @@ public final class JstackParser {
     private static final Pattern JVM_INSTANCE_HEADER = Pattern.compile("^#\\s*jvm_instance_id\\s*=\\s*(\\S+)\\s*$");
     private static final Pattern CAPTURE_SESSION_HEADER = Pattern.compile("^#\\s*capture_session\\s*=\\s*(\\S+)\\s*$");
     private static final Pattern THREAD_HEADER = Pattern.compile("^\"([^\"]+)\"\\s+(.*)$");
+    // A plain ForkJoinPool worker is also common in platform-only dumps.
+    private static final Pattern VIRTUAL = Pattern.compile(
+            "\\bVirtualThread\\b|\\bvirtual[- ]thread\\b|\\bmounted on\\b"
+            + "|^#\\d+\\s+\"[^\"]*\"\\s+virtual\\b"
+            + "|^\"ForkJoinPool-[^\"]*-worker[^\"]*\".*\\bcarrier\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern TID_PATTERN = Pattern.compile("\\btid=(0x[0-9a-fA-F]+)\\b");
     private static final Pattern NID_PATTERN = Pattern.compile("\\bnid=(0x[0-9a-fA-F]+|\\d+)\\b");
     private static final Pattern STATE_PATTERN = Pattern.compile("^\\s+java\\.lang\\.Thread\\.State:\\s+([A-Z_]+)");
@@ -103,6 +108,7 @@ public final class JstackParser {
 
         int lineNo = 0;
         int threadIdx = 0;
+        boolean virtualSeen = false;
         boolean seenThreadBody = false;
 
         boolean inThread = false;
@@ -143,6 +149,8 @@ public final class JstackParser {
                             "File " + sourceFileId + " line count exceeds limit " + maxLines);
                 }
 
+                boolean virtualMarker = VIRTUAL.matcher(line).find();
+                virtualSeen |= virtualMarker;
                 if (!seenThreadBody) {
                     String trimmedHeader = line.trim();
                     Matcher jm = JVM_INSTANCE_HEADER.matcher(trimmedHeader);
@@ -250,13 +258,21 @@ public final class JstackParser {
                 }
 
                 Matcher th = THREAD_HEADER.matcher(line);
-                if (th.matches() && (line.contains("tid=") || line.contains("nid=") || line.contains("prio="))) {
+                boolean virtualHeader = virtualMarker && (line.startsWith("#") || line.startsWith("VirtualThread")
+                        || line.startsWith("\""));
+                if (virtualHeader || th.matches() && (line.contains("tid=") || line.contains("nid=")
+                        || line.contains("prio="))) {
                     seenThreadBody = true;
                     if (inThread) {
                         threads.add(new ParsedThread(
                                 threadIdx++, curName, curTid, curNid, curState,
                                 curStartLine, curEndLine, curRawLines, curFrames,
                                 curLocked, curWaiting, curParking, curLockedOwnableSync));
+                    }
+                    // A compact virtual header also terminates the previous platform stack.
+                    if (virtualMarker) {
+                        inThread = false;
+                        continue;
                     }
                     inThread = true;
                     inOwnableSync = false;
@@ -277,6 +293,11 @@ public final class JstackParser {
                     continue;
                 }
 
+                if (inThread && virtualMarker) {
+                    // A mounted carrier's monitors cannot be attributed to a platform thread.
+                    inThread = false;
+                    continue;
+                }
                 if (inThread) {
                     if (line.isBlank()) {
                         if (curRawLines.size() == 1 || inOwnableSync
@@ -355,6 +376,15 @@ public final class JstackParser {
                     dlThreads, dlLines, dlWaitingByThread, dlHeldByThread);
         }
 
+        if (virtualSeen) {
+            warnings.add(sourceFileId + ": Virtual-thread or mounted carrier marker detected. "
+                    + "Phase 1 analyzes traditional platform threads only; no virtual-thread lock/pinning detection.");
+            // Footer-only names may refer to excluded carriers or virtual threads.
+            Set<String> platformNames = new LinkedHashSet<>();
+            threads.forEach(thread -> platformNames.add(thread.name()));
+            deadlockSections.removeIf(section -> !platformNames.containsAll(section.involvedThreads())
+                    || section.rawLines().stream().anyMatch(VIRTUAL.asPredicate()));
+        }
         if (dumpTimestamp == null) {
             warnings.add(sourceFileId + ": missing dump timestamp header");
         }
@@ -374,7 +404,7 @@ public final class JstackParser {
                 byteSize,
                 threads,
                 deadlockSections,
-                warnings
+                warnings, virtualSeen
         );
     }
 

@@ -20,7 +20,8 @@ public record ParsedDump(
         long byteSize,
         List<ParsedThread> threads,
         List<DeadlockSection> jvmDeadlockSections,
-        List<String> parseWarnings
+        List<String> parseWarnings,
+        boolean virtualThreadMarkers
 ) {
     /**
      * Backward-compatible constructor for unit tests that do not supply header identity lists.
@@ -50,7 +51,7 @@ public record ParsedDump(
                 byteSize,
                 threads,
                 jvmDeadlockSections,
-                parseWarnings
+                parseWarnings, false
         );
     }
 

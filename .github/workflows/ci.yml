@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
@@ -126,10 +126,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 21 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -176,7 +176,7 @@ jobs:
           (cd /tmp/jdk21-fixtures && sha256sum bt01/dump1.txt bt02/dump*.txt bt03/dump*.txt bt04/jvm_*_dump1.txt bt05/dump1.txt bt05/dump1_no_footer.txt bt06/dump1.txt) > /tmp/jdk21-evidence-bundle/raw_dumps_manifest.sha256
 
       - name: Upload redacted JDK 21 verification reports, ground truth, and raw SHA-256 manifest
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: jdk21-platform-thread-verification-bundle
           path: /tmp/jdk21-evidence-bundle

@@ -13,6 +13,28 @@ final class GcSeriesAnalyzer {
     private final GcTrendAnalyzer trend = new GcTrendAnalyzer();
 
     GcReport analyze(List<ParsedGcLog> logs, GcAnalyzer.Options options) {
+        // Assign IDs in CLI order, then order whole files on a shared clock. Never
+        // sort individual lines or events: reversals within a file must still fail.
+        var inputs = logs.stream().map(ParsedGcLog::input).toList();
+        boolean wall = logs.stream().allMatch(l -> l.first().wall() != null);
+        boolean uptime = logs.stream().allMatch(l -> l.first().uptime() != null);
+        if (logs.size() > 1 && (wall || uptime)) {
+            Comparator<ParsedGcLog> order = Comparator.comparing(l -> l.first().value(wall));
+            if (wall && uptime) order = order.thenComparing(l -> l.first().uptime());
+            logs = logs.stream().sorted(order.thenComparing(l -> l.last().value(wall))
+                    .thenComparing(l -> l.input().fileHashSha256())).toList();
+        }
+        var warnings = new ArrayList<String>();
+        for (int i = 0; i < logs.size(); i++) {
+            var current = logs.get(i);
+            warnings.addAll(current.warnings());
+            if (i == 0 || !(wall || uptime)) continue;
+            var previous = logs.get(i - 1);
+            double gap = current.first().value(wall) - previous.last().value(wall);
+            if (gap > 0) warnings.add("Timestamp gap between " + previous.input().sourceFileId()
+                    + " and " + current.input().sourceFileId() + " (" + gap + " ms, "
+                    + (wall ? "wall clock" : "uptime") + "); missing events cannot be inferred.");
+        }
         var events = logs.stream().flatMap(l -> l.events().stream()).toList();
         var result = new GcComparabilityChecker().check(logs, events, options.maxWindowMinutes());
         var comparison = result.comparison();
@@ -54,8 +76,8 @@ final class GcSeriesAnalyzer {
         var summary = new Summary(events.size() + incomplete, events.size(), incomplete, window.ms(),
                 window.source(), window.status(), usable ? result.total() : 0, window.ratio(), series, top);
         return new GcReport(GcReport.SCHEMA_VERSION, GcReport.TOOL_VERSION, GcReport.SOURCE_TYPE,
-                options.redact(), false, null, logs.stream().map(ParsedGcLog::input).toList(), comparison,
-                facts, signals, refusals, summary, evidence, logs.stream().flatMap(l -> l.warnings().stream()).toList());
+                options.redact(), false, null, inputs, comparison,
+                facts, signals, refusals, summary, evidence, warnings);
     }
 
     private void analyzeGrowth(Map<Type, List<Event>> groups, List<Refusal> refusals) {
