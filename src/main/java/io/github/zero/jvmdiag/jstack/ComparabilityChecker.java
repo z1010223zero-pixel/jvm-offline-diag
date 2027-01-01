@@ -13,6 +13,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Enforces DOT-002 cross-dump comparability and independent-sampling rules.
@@ -147,21 +148,27 @@ public final class ComparabilityChecker {
         // and does not independently prove same JVM instance.
         boolean anyJvmInstanceDeclared = dumps.stream().anyMatch(d -> !d.jvmInstanceIds().isEmpty());
         boolean anyCaptureSessionDeclared = dumps.stream().anyMatch(d -> !d.captureSessionIds().isEmpty());
+        boolean anyPidDeclared = dumps.stream().anyMatch(d -> !d.pids().isEmpty());
         boolean explicitInstanceVerified = false;
-        if (anyJvmInstanceDeclared || anyCaptureSessionDeclared) {
+        if (anyJvmInstanceDeclared || anyCaptureSessionDeclared || anyPidDeclared) {
             List<String> identityErrors = new ArrayList<>();
 
             if (anyJvmInstanceDeclared) {
-                validateHeaderIdentity(dumps, true, identityErrors);
+                validateHeaderIdentity(dumps, "# jvm_instance_id", ParsedDump::jvmInstanceIds, identityErrors);
             }
             if (anyCaptureSessionDeclared) {
-                validateHeaderIdentity(dumps, false, identityErrors);
+                validateHeaderIdentity(dumps, "# capture_session", ParsedDump::captureSessionIds, identityErrors);
+            }
+            if (anyPidDeclared) {
+                validateHeaderIdentity(dumps, "# pid", ParsedDump::pids, identityErrors);
             }
 
             boolean sessionPassed = identityErrors.isEmpty();
             String sessionDetail;
             if (!sessionPassed) {
                 sessionDetail = String.join("; ", identityErrors);
+            } else if (anyPidDeclared) {
+                sessionDetail = "PID and other declared identity headers match across all dumps";
             } else if (anyJvmInstanceDeclared && anyCaptureSessionDeclared) {
                 sessionDetail = "Explicit # jvm_instance_id and # capture_session headers match across all dumps without conflicts";
             } else if (anyJvmInstanceDeclared) {
@@ -226,12 +233,12 @@ public final class ComparabilityChecker {
         return new Comparability("INCOMPARABLE", PROVENANCE_UNVERIFIED, checks, String.join("; ", failureReasons));
     }
 
-    private static void validateHeaderIdentity(List<ParsedDump> dumps, boolean isJvmInstance, List<String> errors) {
-        String headerName = isJvmInstance ? "# jvm_instance_id" : "# capture_session";
+    private static void validateHeaderIdentity(List<ParsedDump> dumps, String headerName,
+            Function<ParsedDump, List<String>> declarations, List<String> errors) {
         List<String> resolvedPerDump = new ArrayList<>(dumps.size());
         boolean intraDumpConflict = false;
         for (ParsedDump d : dumps) {
-            List<String> values = isJvmInstance ? d.jvmInstanceIds() : d.captureSessionIds();
+            List<String> values = declarations.apply(d);
             Set<String> distinct = new LinkedHashSet<>();
             for (String v : values) {
                 if (v != null && !v.isBlank()) {

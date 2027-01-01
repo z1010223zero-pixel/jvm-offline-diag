@@ -37,7 +37,9 @@ public final class JstackParser {
     public static final long DEFAULT_MAX_FILE_BYTES = 50L * 1024 * 1024; // 50 MiB
     public static final int DEFAULT_MAX_LINES = 500_000;
 
-    private static final DateTimeFormatter TS_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final DateTimeFormatter TS_FORMAT = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss")
+            .withResolverStyle(java.time.format.ResolverStyle.STRICT);
+    private static final Pattern PID_HEADER = Pattern.compile("^#\\s*pid\\s*=\\s*(\\S+)\\s*$");
     private static final Pattern TIMESTAMP_LINE = Pattern.compile("^(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})$");
     private static final Pattern JVM_INSTANCE_HEADER = Pattern.compile("^#\\s*jvm_instance_id\\s*=\\s*(\\S+)\\s*$");
     private static final Pattern CAPTURE_SESSION_HEADER = Pattern.compile("^#\\s*capture_session\\s*=\\s*(\\S+)\\s*$");
@@ -107,6 +109,7 @@ public final class JstackParser {
         String jvmHeader = null;
         List<String> jvmInstanceIds = new ArrayList<>();
         List<String> captureSessionIds = new ArrayList<>();
+        List<String> pids = new ArrayList<>();
         List<ParsedThread> threads = new ArrayList<>();
         List<DeadlockSection> deadlockSections = new ArrayList<>();
         List<String> warnings = new ArrayList<>();
@@ -159,6 +162,11 @@ public final class JstackParser {
                 boolean bodyVirtual = inThread && VIRTUAL_BODY_MARKER.matcher(line).find();
                 if (!seenThreadBody) {
                     String trimmedHeader = line.trim();
+                    Matcher pid = PID_HEADER.matcher(trimmedHeader);
+                    if (pid.matches()) {
+                        pids.add(pid.group(1));
+                        continue;
+                    }
                     Matcher jm = JVM_INSTANCE_HEADER.matcher(trimmedHeader);
                     if (jm.matches()) {
                         jvmInstanceIds.add(jm.group(1));
@@ -409,6 +417,7 @@ public final class JstackParser {
                 jvmHeader,
                 List.copyOf(jvmInstanceIds),
                 List.copyOf(captureSessionIds),
+                List.copyOf(pids),
                 lineNo,
                 byteSize,
                 threads,

@@ -111,6 +111,21 @@ public final class SemanticValidator {
                 } else {
                     checkEvidenceRefs("signals[" + i + "]", sig.evidenceIds(), evMap, errors);
                 }
+                // Intermediate samples must also be pinned by the signal during pruning.
+                if (sig.details() != null && sig.details().containsKey("intermediate_change_evidence_ids")) {
+                    Object refs = sig.details().get("intermediate_change_evidence_ids");
+                    String location = "signals[" + i + "].details.intermediate_change_evidence_ids";
+                    if (!(refs instanceof List<?> ids)) {
+                        errors.add(location + " must be an array");
+                    } else {
+                        for (Object id : ids) {
+                            if (!(id instanceof String) || !evMap.containsKey(id)
+                                    || sig.evidenceIds() == null || !sig.evidenceIds().contains(id)) {
+                                errors.add(location + " references missing or unpinned evidence_id '" + id + "'");
+                            }
+                        }
+                    }
+                }
             }
         }
 
