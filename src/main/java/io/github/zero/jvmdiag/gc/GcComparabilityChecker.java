@@ -6,6 +6,9 @@ import io.github.zero.jvmdiag.model.ParsedGcLog.Event;
 import java.util.*;
 
 final class GcComparabilityChecker {
+    /** Maximum allowed drift between paired wall-clock and uptime boot-epoch (wall - uptime) estimates. */
+    static final double BOOT_EPOCH_TOLERANCE_MS = 2_000.0;
+
     record Window(Double ms, String source, String status, Double ratio, boolean overlap) {}
     record Result(Comparability comparison, Window window, List<Refusal> refusals, double total) {}
 
@@ -16,6 +19,7 @@ final class GcComparabilityChecker {
                 versions = new HashSet<>();
         int pidCount = 0;
         Double wall = null, up = null;
+        Double minBootEpoch = null, maxBootEpoch = null;
         boolean missing = false;
         for (var log : logs) {
             var input = log.input();
@@ -39,14 +43,20 @@ final class GcComparabilityChecker {
                 if (up != null && up > log.first().uptime()) ordered = false;
                 up = log.last().uptime();
             }
+            if (log.minBootEpochMs() != null && log.maxBootEpochMs() != null) {
+                minBootEpoch = minBootEpoch == null ? log.minBootEpochMs() : Math.min(minBootEpoch, log.minBootEpochMs());
+                maxBootEpoch = maxBootEpoch == null ? log.maxBootEpochMs() : Math.max(maxBootEpoch, log.maxBootEpochMs());
+            }
         }
+        double bootEpochDriftMs = (minBootEpoch != null && maxBootEpoch != null) ? (maxBootEpoch - minBootEpoch) : 0.0;
+        boolean bootEpochConsistent = bootEpochDriftMs <= BOOT_EPOCH_TOLERANCE_MS;
         boolean mixed = collectors.size() > 1 || collectors.contains("MIXED");
         boolean nonG1 = !mixed && !collectors.isEmpty() && !collectors.contains("G1");
         boolean g1 = !mixed && !nonG1 && !missing;
         String collector = mixed ? "MIXED_COLLECTORS" : nonG1 ? "NON_G1" : g1 ? "G1_ONLY" : "UNKNOWN";
         boolean pid = pidCount == logs.size() && pids.size() == 1;
         boolean continuity = logs.stream().allMatch(l -> l.first().uptime() != null);
-        identity &= versions.size() <= 1 && (pid || pidCount == 0 && (!multi || continuity));
+        identity &= versions.size() <= 1 && bootEpochConsistent && (pid || pidCount == 0 && (!multi || continuity));
         double sum = events.stream().filter(e -> e.type().stw()).mapToDouble(Event::duration).sum();
         Window window = measure(logs, events, true, sum);
         if (window.ms() == null || window.status().equals("INVALID_WINDOW_OVERFLOW")
@@ -55,16 +65,26 @@ final class GcComparabilityChecker {
             if (fallback.ms() != null && (window.ms() == null || fallback.ratio() != null)) window = fallback;
         }
         boolean within = !multi || window.ms() == null || window.ms() <= minutes * 60000.0;
+        String identityDetail = !bootEpochConsistent
+                ? "Paired wall-clock vs uptime boot-epoch drift " + Math.round(bootEpochDriftMs)
+                  + "ms exceeds 2000ms tolerance (possible JVM restart, PID reuse, or wall-clock jump; conservatively refused)"
+                : (multi && !pid && identity)
+                  ? "Inferred uptime continuity only (not confirmed JVM identity)"
+                  : "Consistent PID or uptime continuity and JVM version";
+        String clockDetail = !bootEpochConsistent
+                ? "Paired wall-clock vs uptime boot-epoch drift " + Math.round(bootEpochDriftMs)
+                  + "ms exceeds 2000ms tolerance (conservatively refused without claiming separate physical JVM proof)"
+                : "Input order and paired clock consistency within 2000ms tolerance";
         var checks = List.of(
                 new Check("UNIQUE_INDEPENDENT_FILES", hashes.size() == logs.size(), "Distinct SHA-256 digests"),
                 new Check("UNIFIED_LOG_FORMAT", unified, "Unified GC decorators"),
                 new Check("SINGLE_G1_COLLECTOR", g1, collector),
-                new Check("PID_MATCH", identity, "Consistent PID or uptime continuity and JVM version"),
-                new Check("TIMESTAMP_OR_UPTIME_MONOTONIC", ordered && window.ms() != null, "Input order on both clocks"),
+                new Check("PID_MATCH", identity, identityDetail),
+                new Check("TIMESTAMP_OR_UPTIME_MONOTONIC", ordered && bootEpochConsistent && window.ms() != null, clockDetail),
                 new Check("NO_OVERLAPPING_STW_EVENTS", !window.overlap(), "Disjoint STW intervals"),
                 new Check("TIME_WINDOW_WITHIN_LIMIT", within, "Rotation limit in minutes " + minutes),
                 new Check("COMPLETE_GC_CYCLES", complete, "All starts closed"));
-        boolean incomparable = !identity || !ordered || window.overlap() || !within ||
+        boolean incomparable = !identity || !ordered || !bootEpochConsistent || window.overlap() || !within ||
                 multi && (hashes.size() != logs.size() || !unified || !g1 || !complete || window.ms() == null);
         var refusals = new ArrayList<Refusal>();
         if (!unified) refusals.add(new Refusal("UNSUPPORTED_LOG_FORMAT", "Expected Unified GC logging"));

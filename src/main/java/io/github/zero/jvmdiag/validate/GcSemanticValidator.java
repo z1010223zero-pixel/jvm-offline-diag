@@ -10,6 +10,10 @@ import java.util.*;
 public final class GcSemanticValidator {
     private static final Set<String> FACTS = Set.of("JVM_REPORTED_FULL_GC",
             "JVM_REPORTED_TO_SPACE_EXHAUSTED", "JVM_REPORTED_EVACUATION_FAILURE");
+    private static final Set<String> REQUIRED_CHECKS = Set.of(
+            "UNIQUE_INDEPENDENT_FILES", "UNIFIED_LOG_FORMAT", "SINGLE_G1_COLLECTOR", "PID_MATCH",
+            "TIMESTAMP_OR_UPTIME_MONOTONIC", "NO_OVERLAPPING_STW_EVENTS", "TIME_WINDOW_WITHIN_LIMIT",
+            "COMPLETE_GC_CYCLES");
     private final ObjectMapper mapper;
 
     public GcSemanticValidator(ObjectMapper mapper) { this.mapper = mapper; }
@@ -42,14 +46,20 @@ public final class GcSemanticValidator {
         }
         for (var f : r.confirmedFacts()) {
             refs(r, f.evidenceIds(), true, errors);
-            if (!FACTS.contains(f.code()) || (f.summary() + f.details()).toLowerCase(Locale.ROOT).contains("leak"))
+            if (!FACTS.contains(f.code()) || (f.summary() + f.details()).toLowerCase(Locale.ROOT).contains("leak")) {
                 errors.add("Unsupported confirmed fact");
+            } else {
+                checkFactBinding(r, f, errors);
+            }
         }
         for (var s : r.signals()) {
             refs(r, s.evidenceIds(), true, errors);
             if (!"SUSPECTED_SUSTAINED_GROWTH_REQUIRES_VERIFICATION".equals(s.code())
-                    || !Boolean.FALSE.equals(s.details().get("leak_confirmed")))
+                    || !Boolean.FALSE.equals(s.details().get("leak_confirmed"))) {
                 errors.add("Invalid growth signal");
+            } else {
+                checkSignalBinding(r, s, errors);
+            }
         }
         if (r.summary() != null) {
             var types = new HashSet<String>();
@@ -57,6 +67,13 @@ public final class GcSemanticValidator {
                 refs(r, series.sampleEvidenceIds(), false, errors);
                 if (!"G1".equals(series.collector()) || !types.add(series.gcEventType()))
                     errors.add("Invalid or duplicate GC series");
+                else if (series.sampleEvidenceIds() != null) {
+                    for (var id : series.sampleEvidenceIds()) {
+                        var ev = id == null ? null : r.evidence().get(id);
+                        if (ev != null && !series.gcEventType().equals(ev.gcEventType()))
+                            errors.add("Series sample evidence type mismatch");
+                    }
+                }
             }
             Double ratio = r.summary().nonGcPauseTimeRatio();
             Double window = r.summary().observationWindowMs();
@@ -90,13 +107,74 @@ public final class GcSemanticValidator {
         return errors;
     }
 
+    private static void checkFactBinding(GcReport r, Finding f, List<String> errors) {
+        Object rawGcId = f.details() == null ? null : f.details().get("gc_id");
+        if (!(rawGcId instanceof Number num)) {
+            errors.add("Confirmed fact missing numeric gc_id");
+            return;
+        }
+        int expectedGcId = num.intValue();
+        if (f.evidenceIds() == null) return;
+        for (var id : f.evidenceIds()) {
+            var ev = id == null ? null : r.evidence().get(id);
+            if (ev == null) continue;
+            if (ev.gcId() == null || ev.gcId().intValue() != expectedGcId) {
+                errors.add("Confirmed fact gc_id mismatch with evidence");
+                continue;
+            }
+            String excerpt = ev.excerpt() == null ? "" : ev.excerpt();
+            String lower = excerpt.toLowerCase(Locale.ROOT);
+            switch (f.code()) {
+                case "JVM_REPORTED_FULL_GC" -> {
+                    if (!"G1_FULL".equals(ev.gcEventType()) || !excerpt.contains("Pause Full"))
+                        errors.add("Confirmed fact evidence type/excerpt mismatch for JVM_REPORTED_FULL_GC");
+                }
+                case "JVM_REPORTED_TO_SPACE_EXHAUSTED" -> {
+                    if (!lower.contains("to-space exhausted"))
+                        errors.add("Confirmed fact evidence excerpt mismatch for JVM_REPORTED_TO_SPACE_EXHAUSTED");
+                }
+                case "JVM_REPORTED_EVACUATION_FAILURE" -> {
+                    if (!lower.contains("evacuation failure"))
+                        errors.add("Confirmed fact evidence excerpt mismatch for JVM_REPORTED_EVACUATION_FAILURE");
+                }
+            }
+        }
+    }
+
+    private static void checkSignalBinding(GcReport r, Finding s, List<String> errors) {
+        Object rawType = s.details() == null ? null : s.details().get("gc_event_type");
+        if (!(rawType instanceof String expectedType) || expectedType.isBlank()) {
+            errors.add("Growth signal missing gc_event_type");
+            return;
+        }
+        if (s.evidenceIds() == null) return;
+        for (var id : s.evidenceIds()) {
+            var ev = id == null ? null : r.evidence().get(id);
+            if (ev != null && !expectedType.equals(ev.gcEventType()))
+                errors.add("Growth signal evidence gc_event_type mismatch");
+        }
+    }
+
     private static void checkComparison(GcReport r, Set<String> codes, boolean findings, List<String> errors) {
         var c = r.comparability();
         boolean failed = c.status().equals("INCOMPARABLE");
         String provenance = c.identityProvenance();
+        boolean compactRefusal = r.budgetExceeded() || codes.contains("INPUT_LIMIT_EXCEEDED");
+        boolean completeUniqueChecks = false;
+        if (c.checks() != null && c.checks().size() == REQUIRED_CHECKS.size()) {
+            var seen = new HashSet<String>();
+            for (var chk : c.checks()) {
+                if (chk != null && chk.check() != null) seen.add(chk.check());
+            }
+            completeUniqueChecks = seen.equals(REQUIRED_CHECKS);
+        }
+        if (!compactRefusal && !completeUniqueChecks) {
+            errors.add("Incomplete or duplicate comparability checks");
+        }
         boolean valid = switch (c.status()) {
             case "SINGLE_FILE" -> r.inputs().size() == 1 && "SINGLE_FILE".equals(provenance);
-            case "COMPARABLE" -> r.inputs().size() > 1 && c.checks().stream().allMatch(Check::passed)
+            case "COMPARABLE" -> r.inputs().size() > 1
+                    && (compactRefusal || (completeUniqueChecks && c.checks().stream().allMatch(Check::passed)))
                     && Set.of("EXPLICIT_PID_MATCH", "INFERRED_UPTIME_CONTINUITY").contains(provenance);
             case "INCOMPARABLE" -> "UNVERIFIED".equals(provenance);
             default -> false;

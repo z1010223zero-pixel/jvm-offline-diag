@@ -1,0 +1,9 @@
+[2027-01-01T01:46:55.332+0000][0.077s][1310][1317][info][gc     ] GC(2) Pause Young (Normal) (G1 Evacuation Pause) 79M->4M(128M) 1.403ms
+[2027-01-01T01:46:55.339+0000][0.084s][1310][1317][info][gc     ] GC(3) Pause Young (Normal) (G1 Evacuation Pause) 79M->4M(128M) 0.954ms
+[2027-01-01T01:46:55.346+0000][0.091s][1310][1317][info][gc     ] GC(4) Pause Young (Normal) (G1 Evacuation Pause) 79M->4M(128M) 0.931ms
+[2027-01-01T01:46:55.352+0000][0.097s][1310][1317][info][gc     ] GC(5) Pause Young (Normal) (G1 Evacuation Pause) 79M->4M(128M) 0.751ms
+[2027-01-01T01:46:55.354+0000][0.099s][1310][1317][info][gc     ] GC(6) Pause Young (Concurrent Start) (System.gc()) 15M->4M(128M) 0.725ms
+[2027-01-01T01:46:55.354+0000][0.099s][1310][1313][info][gc     ] GC(7) Concurrent Mark Cycle
+[2027-01-01T01:46:55.356+0000][0.101s][1310][1317][info][gc     ] GC(7) Pause Remark 4M->4M(128M) 0.318ms
+[2027-01-01T01:46:55.357+0000][0.101s][1310][1317][info][gc     ] GC(7) Pause Cleanup 4M->4M(128M) 0.003ms
+[2027-01-01T01:46:55.358+0000][0.103s][1310][1313][info][gc     ] GC(7) Concurrent Mark Cycle 3.877ms
