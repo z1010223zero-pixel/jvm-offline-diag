@@ -315,3 +315,14 @@ DOT015/016源码与测试均未改，保持PARTIAL（单数字归属、数值ID�
 - **DOT-021 P2 OPEN — complete default stderr privacy acceptance.** Main.java 参数解析和分析阶段均应遵循默认脱敏；目前新测试仅覆盖文件读取失败。增加跨平台的合成无效输入路径/参数负控，固定不含原输入值的诊断消息、stdout为空及既定退出码，保留合法不存在文件的退出码1正控。未观察真实敏感信息泄漏，不声称全路径漏洞已经复现。
 
 DOT015/016 PARTIAL、DOT017 P1 OPEN、DOT018/019 P2 OPEN保持原验收（BundleAnalyzer仅改版本，Provenance/Histogram/两类semantic validator未修；新增直方图5000行等值压力正控不验证乱序）。DOT001–014限定VERIFIED、#1–7 CLOSED。Phase1真实Agent仍AUTHOR-RUN/PARTIAL，Phase2/3独立验收未完成。仅维护本审计文档，未运行项目代码、新建Issue或修改发布。
+
+
+## 审核记录 029 · 2027-01-01（UTC+8） — JDK compatibility and refusal matrix
+
+审核对象：main `73cfacb7bd9edae37bb7ef396808fd361ba366dd`（相对028向前2、落后0，7文件）。独立模型 GPT-6.2 Astra Ultra。[CI 53110069613](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53110069613) JDK17 job164461818009/JDK21 job164461817811 均190/190、零失败/错误/跳过；新 JdkVersionCompatibilityAndRefusalMatrixTest 各16/16。JDK21平台线程包18389643158/14960B SHA256 b63ff5f78dd7dd06a81869afac85aab8d665fcc87bd6a0163a36b42b932d227c（metadata/log，未解包）。新矩阵的JDK8旧格式拒判与JDK11/17 G1暂停变体是合成文本，并非在这些JVM现场独立采集；旧/坏输入分开测试，六个冻结schema未改。Agent集成指南正确保留AUTHOR-RUN/PARTIAL并说明本地CLI不等于 hosted Agent 不传输输出。正式 v0.2.0 tag仍为028对应commit，发布附件不应视为含本轮修复。
+
+- **DOT-021 P2 VERIFIED（默认参数诊断的原限定范围）**：Main:105,129,133,137–142,198–219 以固定信息处理无效路径、未知选项及数值参数，参数异常不复述原始值；JdkVersionCompatibilityAndRefusalMatrixTest:36–49,122–138 在实际Java17/21 CI中验证固定stderr、空stdout、exit2。Linux JVM内调用，不是独立Windows CLI进程或任意异常脱敏证明。原具体门槛通过。
+- **DOT-022 P2 OPEN — compositional refusal consistency.** GcLogParser:67,131–137,174,342 的格式分类与文本损坏信号是独立的；Provenance:34–45 的新跳读规则仅涵盖UNKNOWN而未覆盖已拒绝的其他格式。旧格式识别与编码损坏的组合仍可能使 bundle 在二次读取阶段异常退出，而独立GC返回拒绝报告，其他合法报告也不能交付。MatrixTest:53–64,95–113 分别覆盖两类输入，未覆盖组合。验收：合成合法/损坏旧格式与有效第二类输入，交换顺序，保留 child 拒绝及其他有效报告、不生成跨工件关联；无法参与相关性的输入不应再依赖严格重读。静态推导，未执行反例或观察真实数据损失。
+- **DOT-017 P1 OPEN**：本次跳过UNKNOWN输入的修复没有将已接纳输入的身份/时钟元数据绑定到实际分析字节；原同一快照验收仍待。**DOT-020 P1 OPEN**：JstackParser:153–154,262–275,297–300,380–387 的宽泛匹配及排除逻辑仍在，NUL检查与原平台线程结构性正控无关。DOT015/016 PARTIAL、DOT018/019 P2 OPEN 均未获得新的对应验收。DOT001–014限定VERIFIED，#1–7 CLOSED。
+
+仅维护独立审计文档；未执行项目代码、触发CI、改main、Issue或release。Phase1真实Agent及Phase2/3独立整体验收仍未完成。
