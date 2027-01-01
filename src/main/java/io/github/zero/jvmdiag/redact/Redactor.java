@@ -46,7 +46,8 @@ public final class Redactor {
             "-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)");
 
     private static final Pattern URL_PATTERN = Pattern.compile(
-            "(?i)\\b(?:https?|jdbc:[a-z0-9:]+|redis|rediss|amqp|amqps|mongodb(?:\\+srv)?|mysql|postgresql|postgres|ftp|sftp|ssh|ws|wss)://[^\\s\"'<>\\]\\)\\}]+");
+            "(?i)\\b(?:https?|jdbc(?::|%3a)[a-z0-9:]+|redis|rediss|amqp|amqps|mongodb(?:(?:\\+|%2b)srv)?|mysql|postgresql|postgres|ftp|sftp|ssh|ws|wss)"
+                    + "(?::|%3a)(?://|%2f%2f)[^\\s\"'<>\\]\\)\\}]+");
 
     private static final Pattern USERINFO_URI = Pattern.compile(
             "(?i)//[^\\s/@:\"'<>]+:[^\\s/@:\"'<>]+@[^\\s\"'<>\\]\\)\\}]+");
@@ -58,6 +59,10 @@ public final class Redactor {
     private static final Pattern HOST_FIELD = Pattern.compile(
             "(?i)((?<![\\w.-])[\"']?(?:host|hostname|host_id)[\"']?[ \\t]*[:=][ \\t]*[\"']?)[a-z0-9_][a-z0-9_.-]*");
 
+    // Only match terminal private DNS suffixes, never package segments such as jdk.internal.misc.
+    private static final Pattern INTERNAL_HOST = Pattern.compile(
+            "(?i)(?<![\\w.])[a-z0-9_-][a-z0-9_.-]*\\.(?:internal|local|corp|lan)(?![\\w.])");
+
     private static final Pattern IPV4 = Pattern.compile(
             "\\b(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\b");
 
@@ -65,13 +70,17 @@ public final class Redactor {
             "(?i)(?<![A-Za-z0-9_:])(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}(?![A-Za-z0-9_:])");
 
     private static final Pattern IPV6_COMPRESSED = Pattern.compile(
-            "(?i)(?<![A-Za-z0-9_:])(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}(?![A-Za-z0-9_:])");
+            "(?i)(?<![A-Za-z0-9_:])(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::"
+                    + "(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?(?![A-Za-z0-9_:])");
 
     private static final Pattern UNIX_PATH = Pattern.compile(
-            "(?:/(?:home|Users|root|var|opt|srv|data|app|etc|tmp|mnt)/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)");
+            "/(?:home|Users|root|var|opt|srv|data|app|etc|tmp|mnt)/[\\p{L}\\p{N}._/-]+");
 
     private static final Pattern WIN_PATH = Pattern.compile(
-            "(?:[A-Za-z]:\\\\(?:Users|ProgramData|AppData|Windows|Temp)\\\\[^\\s\"'<>\\}]+)");
+            "(?:[A-Za-z]:\\\\|\\\\\\\\[^\\s\\\\]+\\\\)[^\\s\"'<>\\})]+");
+
+    private static final Pattern HEAP_DUMP_PATH = Pattern.compile(
+            "(-XX:HeapDumpPath=)(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s)]+)");
 
     // Quoted & escaped-quoted structured secret key-value pairs (JSON / escaped JSON / YAML / logfmt).
     // Consumes the entire quoted/escaped-quoted value (including embedded composite auth or escaped quotes)
@@ -120,7 +129,8 @@ public final class Redactor {
 
     private static final Pattern KNOWN_TOKEN_PREFIX = Pattern.compile(
             "\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{10,}\\b"
-                    + "|\\bAKIA[0-9A-Z]{16}\\b"
+                    + "|\\bgithub_pat_[A-Za-z0-9_]{22,}\\b"
+                    + "|\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b"
                     + "|\\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{10,}\\b"
                     + "|\\bsk-[A-Za-z0-9_-]{12,}\\b"
                     + "|\\bglpat-[A-Za-z0-9_-]{12,}\\b"
@@ -162,8 +172,10 @@ public final class Redactor {
         out = IPV6_COMPRESSED.matcher(out).replaceAll("[REDACTED_IP]");
         out = IPV6_FULL.matcher(out).replaceAll("[REDACTED_IP]");
         out = HOST_FIELD.matcher(out).replaceAll("$1[REDACTED_HOST]");
+        out = HEAP_DUMP_PATH.matcher(out).replaceAll("$1[REDACTED_PATH]");
         out = UNIX_PATH.matcher(out).replaceAll("[REDACTED_PATH]");
         out = WIN_PATH.matcher(out).replaceAll("[REDACTED_PATH]");
+        out = INTERNAL_HOST.matcher(out).replaceAll("[REDACTED_HOST]");
         return out;
     }
 

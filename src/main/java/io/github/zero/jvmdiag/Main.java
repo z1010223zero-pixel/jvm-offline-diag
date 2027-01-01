@@ -180,10 +180,10 @@ public final class Main {
             return 2;
         } catch (java.io.IOException e) {
             // File-system exception messages can contain the entire input path.
-            err.println(redact ? "Error: I/O failure (" + e.getClass().getSimpleName() + ")" : "Error: " + e.getMessage());
+            err.println("Error: I/O failure (" + e.getClass().getSimpleName() + ")");
             return 1;
         } catch (Exception e) {
-            err.println("Error: " + e.getMessage());
+            err.println("Error: Analysis failed (" + e.getClass().getSimpleName() + ")");
             return 1;
         }
     }
