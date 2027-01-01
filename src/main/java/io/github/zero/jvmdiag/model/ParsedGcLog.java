@@ -6,7 +6,8 @@ import io.github.zero.jvmdiag.model.GcReport.*;
 
 public record ParsedGcLog(InputFileMeta input, List<Event> events, List<EvidenceItem> incomplete,
                           List<String> warnings, Time first, Time last, boolean reversed,
-                          boolean identityConflict, String version, EvidenceItem banner) {
+                          boolean identityConflict, String version, EvidenceItem banner,
+                          Double minBootEpochMs, Double maxBootEpochMs) {
     public record Time(Double wall, Double uptime, String raw) {
         public Double value(boolean wallClock) { return wallClock ? wall : uptime; }
     }

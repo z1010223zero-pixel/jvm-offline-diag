@@ -36,6 +36,41 @@ class GcLogParserTest extends GcTestSupport {
         assertEquals(4, e.deltas().get("Old").after());
     }
 
+    @Test void distinguishesPidTidFromVaryingTidOnlyAndConflictingPid() throws Exception {
+        // PID+TID with constant PID 917 and varying TIDs (918, 924, 925) must succeed and extract PID 917.
+        var pidTid = analyze("""
+                [2026-12-30T10:15:30.004+0000][0.004s][917][918][info][gc] Using G1
+                [2026-12-30T10:15:31.000+0000][1.000s][917][924][info][gc] GC(0) Pause Young (Normal) (G1 Evacuation Pause) 50M->10M(128M) 2ms
+                [2026-12-30T10:15:32.000+0000][2.000s][917][925][info][gc] GC(1) Pause Young (Normal) (G1 Evacuation Pause) 50M->10M(128M) 2ms
+                [2026-12-30T10:15:33.000+0000][3.000s][917][924][info][gc] GC(2) Pause Young (Normal) (G1 Evacuation Pause) 50M->10M(128M) 2ms
+                [2026-12-30T10:15:34.000+0000][4.000s][917][926][info][gc] GC(3) Pause Young (Normal) (G1 Evacuation Pause) 50M->10M(128M) 2ms
+                """);
+        assertEquals("SINGLE_FILE", pidTid.comparability().status());
+        assertEquals("917", pidTid.inputs().get(0).pid());
+        assertTrue(pidTid.refusals().isEmpty());
+
+        // PID+TID where PID itself changes must be rejected as INCOMPARABLE_LOGS.
+        var badPid = analyze("""
+                [2026-12-30T10:15:30.004+0000][0.004s][917][918][info][gc] Using G1
+                [2026-12-30T10:15:31.000+0000][1.000s][918][924][info][gc] GC(0) Pause Young (Normal) (G1 Evacuation Pause) 50M->10M(128M) 2ms
+                """);
+        refused(badPid, "INCOMPARABLE_LOGS");
+        assertNull(badPid.inputs().get(0).pid());
+
+        // TID-only with varying single numeric decorator must NOT mislabel TID as PID and must not falsely fail single file.
+        var tidOnly = analyze("""
+                [2026-12-30T10:15:30.004+0000][0.004s][938][info][gc] Using G1
+                [2026-12-30T10:15:31.000+0000][1.000s][944][info][gc] GC(0) Pause Young (Normal) (G1 Evacuation Pause) 50M->10M(128M) 2ms
+                [2026-12-30T10:15:32.000+0000][2.000s][945][info][gc] GC(1) Pause Young (Normal) (G1 Evacuation Pause) 50M->10M(128M) 2ms
+                [2026-12-30T10:15:33.000+0000][3.000s][944][info][gc] GC(2) Pause Young (Normal) (G1 Evacuation Pause) 50M->10M(128M) 2ms
+                [2026-12-30T10:15:34.000+0000][4.000s][946][info][gc] GC(3) Pause Young (Normal) (G1 Evacuation Pause) 50M->10M(128M) 2ms
+                """);
+        assertEquals("SINGLE_FILE", tidOnly.comparability().status());
+        assertNull(tidOnly.inputs().get(0).pid());
+        assertTrue(tidOnly.parseWarnings().stream().anyMatch(w -> w.contains("tid-only")));
+        assertTrue(tidOnly.refusals().isEmpty());
+    }
+
     @Test void nestedCycleKeepsBothPausesAndUndoSeparateFromStw() throws Exception {
         var r = analyze(HEADER + """
                 [1s][info][gc] GC(3) Concurrent Mark Cycle

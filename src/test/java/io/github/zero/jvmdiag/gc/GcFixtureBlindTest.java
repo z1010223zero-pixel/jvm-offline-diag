@@ -159,6 +159,47 @@ class GcFixtureBlindTest extends GcTestSupport {
         assertTrue(limit.evidence().isEmpty());
     }
 
+    @Test void realJdk17DecoratorLayoutsAndRotationControls() throws Exception {
+        // Real HotSpot JDK 17.0.21.1 PID-only
+        var pidOnly = cli("gc_jdk17_pid_only").report();
+        assertEquals("SINGLE_FILE", pidOnly.comparability().status());
+        assertEquals("G1_ONLY", pidOnly.comparability().collectorStatus());
+        assertNotNull(pidOnly.inputs().get(0).pid());
+        assertTrue(pidOnly.refusals().isEmpty());
+
+        // Real HotSpot JDK 17.0.21.1 PID+TID (multiple distinct TIDs, constant PID)
+        var pidTid = cli("gc_jdk17_pid_tid").report();
+        assertEquals("SINGLE_FILE", pidTid.comparability().status());
+        assertEquals("G1_ONLY", pidTid.comparability().collectorStatus());
+        assertNotNull(pidTid.inputs().get(0).pid());
+        assertTrue(pidTid.refusals().isEmpty());
+
+        // Real HotSpot JDK 17.0.21.1 TID-only (multiple distinct TIDs; must NOT mislabel TID as PID)
+        var tidOnly = cli("gc_jdk17_tid_only").report();
+        assertEquals("SINGLE_FILE", tidOnly.comparability().status());
+        assertEquals("G1_ONLY", tidOnly.comparability().collectorStatus());
+        assertNull(tidOnly.inputs().get(0).pid());
+        assertTrue(tidOnly.parseWarnings().stream().anyMatch(w -> w.contains("tid-only")));
+        assertTrue(tidOnly.refusals().isEmpty());
+
+        // Real HotSpot JDK 17.0.21.1 same-process rotated PID+TID positive control
+        var rotated = cli("gc_jdk17_rotated_pid_tid").report();
+        assertEquals("COMPARABLE", rotated.comparability().status());
+        assertEquals("EXPLICIT_PID_MATCH", rotated.comparability().identityProvenance());
+        assertEquals("G1_ONLY", rotated.comparability().collectorStatus());
+        assertEquals(2, rotated.inputs().size());
+        assertTrue(rotated.refusals().isEmpty());
+
+        // Negative rotation controls on real JDK 17 rotated fixture: PID mismatch & wall-clock boot-epoch shift.
+        String rot1 = Files.readString(ROOT.resolve("gc_jdk17_rotated_pid_tid/gc_01.log"));
+        String rot2 = Files.readString(ROOT.resolve("gc_jdk17_rotated_pid_tid/gc_02.log"));
+        String origPid = rotated.inputs().get(0).pid();
+        var pidMismatch = analyze(rot1, rot2.replace("[" + origPid + "]", "[99999]"));
+        refused(pidMismatch, "INCOMPARABLE_LOGS");
+        var epochShift = analyze(rot1, rot2.replace("T01:46:", "T01:56:"));
+        refused(epochShift, "INCOMPARABLE_LOGS");
+    }
+
     @Test void syntheticPackIsReproducible() throws Exception {
         GcFixtureGenerator.generate(ROOT.resolve(HEALTHY + "/gc.log"), dir);
         try (var files = Files.walk(dir)) {
