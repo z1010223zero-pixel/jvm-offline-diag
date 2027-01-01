@@ -12,11 +12,16 @@ final class Histogram {
     private final List<Row> rows = new ArrayList<>();
     private long instances, bytes;
     private int totalLine, rowCount;
-    private boolean matched, header;
+    private boolean matched, header, pidSeen;
 
     void accept(String line, int number, int top, boolean redact, EvidenceIndex evidence) {
         if (totalLine != 0) throw new IllegalArgumentException();
         if (!header) {
+            // jcmd GC.class_histogram prints the target PID before the table.
+            if (!pidSeen && line.matches("[1-9]\\d{0,9}:")) {
+                pidSeen = true;
+                return;
+            }
             if (!HEADER.matcher(line).matches()) throw new IllegalArgumentException();
             header = true;
             return;
