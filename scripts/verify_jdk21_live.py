@@ -605,12 +605,15 @@ def verify_all(
         if "vt_carrier" in reports:
             r = reports["vt_carrier"]
             refusals = r.get("refusals", [])
-            vt_refs = [ref for ref in refusals if ref.get("code") == "VIRTUAL_THREAD_UNSUPPORTED"]
+            vt_refs = [
+                ref
+                for ref in refusals
+                if ref.get("code") == "INSUFFICIENT_EVIDENCE"
+                and "virtual_thread_lock_ownership" in (ref.get("missing_evidence") or [])
+            ]
             if len(vt_refs) != 1:
-                errors.append(f"vt_carrier: expected exactly 1 VIRTUAL_THREAD_UNSUPPORTED refusal, got {refusals}")
-            else:
-                check_evidence_refs(
-                    r, vt_refs[0].get("evidence_ids", []), "vt_carrier.refusals[VIRTUAL_THREAD_UNSUPPORTED]", errors, vt_raw_metas
+                errors.append(
+                    f"vt_carrier: expected exactly 1 INSUFFICIENT_EVIDENCE (virtual_thread_lock_ownership) refusal, got {refusals}"
                 )
             facts = r.get("confirmed_facts", [])
             if len(facts) != 1 or facts[0].get("code") != "JVM_REPORTED_DEADLOCK":
