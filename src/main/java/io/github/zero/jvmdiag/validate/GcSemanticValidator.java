@@ -107,13 +107,26 @@ public final class GcSemanticValidator {
         return errors;
     }
 
+    private static Integer exactNonNegativeInt(Object raw) {
+        if (raw instanceof Integer i) return i >= 0 ? i : null;
+        if (raw instanceof Short sh) return sh >= 0 ? sh.intValue() : null;
+        if (raw instanceof Byte b) return b >= 0 ? b.intValue() : null;
+        if (raw instanceof Long l) return (l >= 0L && l <= Integer.MAX_VALUE) ? l.intValue() : null;
+        if (raw instanceof java.math.BigInteger bi) {
+            return (bi.signum() >= 0 && bi.compareTo(java.math.BigInteger.valueOf(Integer.MAX_VALUE)) <= 0)
+                    ? bi.intValue() : null;
+        }
+        return null;
+    }
+
     private static void checkFactBinding(GcReport r, Finding f, List<String> errors) {
         Object rawGcId = f.details() == null ? null : f.details().get("gc_id");
-        if (!(rawGcId instanceof Number num)) {
-            errors.add("Confirmed fact missing numeric gc_id");
+        Integer expectedGcIdObj = exactNonNegativeInt(rawGcId);
+        if (expectedGcIdObj == null) {
+            errors.add("Confirmed fact gc_id must be an exact non-negative integer");
             return;
         }
-        int expectedGcId = num.intValue();
+        int expectedGcId = expectedGcIdObj;
         if (f.evidenceIds() == null) return;
         for (var id : f.evidenceIds()) {
             var ev = id == null ? null : r.evidence().get(id);
@@ -159,7 +172,16 @@ public final class GcSemanticValidator {
         var c = r.comparability();
         boolean failed = c.status().equals("INCOMPARABLE");
         String provenance = c.identityProvenance();
-        boolean compactRefusal = r.budgetExceeded() || codes.contains("INPUT_LIMIT_EXCEEDED");
+        boolean budgetCompact = r.budgetExceeded();
+        boolean inputLimitRefusal = codes.contains("INPUT_LIMIT_EXCEEDED");
+        boolean validLimitRefusal = inputLimitRefusal && !budgetCompact
+                && "UNKNOWN".equals(c.collectorStatus())
+                && !findings && r.evidence().isEmpty()
+                && (c.checks() != null && c.checks().isEmpty())
+                && (r.summary() == null || (r.summary().nonGcPauseTimeRatio() == null && r.summary().series().isEmpty()))
+                && (("INCOMPARABLE".equals(c.status()) && "UNVERIFIED".equals(provenance) && codes.contains("INCOMPARABLE_LOGS"))
+                    || (r.inputs().size() == 1 && "SINGLE_FILE".equals(c.status()) && "SINGLE_FILE".equals(provenance)
+                        && !codes.contains("INCOMPARABLE_LOGS")));
         boolean completeUniqueChecks = false;
         if (c.checks() != null && c.checks().size() == REQUIRED_CHECKS.size()) {
             var seen = new HashSet<String>();
@@ -168,13 +190,16 @@ public final class GcSemanticValidator {
             }
             completeUniqueChecks = seen.equals(REQUIRED_CHECKS);
         }
-        if (!compactRefusal && !completeUniqueChecks) {
+        if (inputLimitRefusal && !budgetCompact && !validLimitRefusal) {
+            errors.add("Invalid INPUT_LIMIT_EXCEEDED comparability state");
+        }
+        if (!budgetCompact && !validLimitRefusal && !completeUniqueChecks) {
             errors.add("Incomplete or duplicate comparability checks");
         }
         boolean valid = switch (c.status()) {
             case "SINGLE_FILE" -> r.inputs().size() == 1 && "SINGLE_FILE".equals(provenance);
-            case "COMPARABLE" -> r.inputs().size() > 1
-                    && (compactRefusal || (completeUniqueChecks && c.checks().stream().allMatch(Check::passed)))
+            case "COMPARABLE" -> r.inputs().size() > 1 && !inputLimitRefusal
+                    && (budgetCompact || (completeUniqueChecks && c.checks().stream().allMatch(Check::passed)))
                     && Set.of("EXPLICIT_PID_MATCH", "INFERRED_UPTIME_CONTINUITY").contains(provenance);
             case "INCOMPARABLE" -> "UNVERIFIED".equals(provenance);
             default -> false;

@@ -7,7 +7,7 @@ Each directory contains `gc.log` except GC-NEG-06 (`jvm_a.log`, `jvm_b.log`) and
 | GC-BT-01 | gc_bt01_healthy_g1 | REAL_HOTSPOT_JDK21_CAPTURE | Six normal Young pauses and a concurrent mark cycle. STW totals 7.066 ms over 44 ms. No Full GC or growth. |
 | GC-BT-02 | gc_bt02_growth_g1 | REAL_HOTSPOT_JDK21_CAPTURE | Five forced Full GCs with deliberately retained arrays. Post-GC heap rises from 7 to 35 MiB. Growth alone cannot establish a leak. |
 | GC-BT-03 | gc_bt03_full_gc_g1 | SYNTHETIC_EDGE_CASE | Normal, Mixed and Full in separate series. Full evidence spans lines 4–5. |
-| GC-JDK17-PID | gc_jdk17_pid_only | REAL_HOTSPOT_JDK17_CAPTURE | Real HotSpot 17 `time,uptime,pid,level,tags` capture; single constant PID extracted cleanly. |
+| GC-JDK17-PID | gc_jdk17_pid_only | REAL_HOTSPOT_JDK17_CAPTURE | Real HotSpot 17 `time,uptime,pid,level,tags` capture; under default `--numeric-decorator-layout auto` single numeric decorator stays `pid=null` with warning, and under `--numeric-decorator-layout pid-only` the constant PID is extracted cleanly. |
 | GC-JDK17-PID-TID | gc_jdk17_pid_tid | REAL_HOTSPOT_JDK17_CAPTURE | Real HotSpot 17 `time,uptime,pid,tid,level,tags` capture (3 distinct TIDs, constant PID); PID extracted without false conflict. |
 | GC-JDK17-TID | gc_jdk17_tid_only | REAL_HOTSPOT_JDK17_CAPTURE | Real HotSpot 17 `time,uptime,tid,level,tags` capture (3 distinct TIDs); PID left `null` with warning (TID never mislabeled as PID). |
 | GC-JDK17-ROT | gc_jdk17_rotated_pid_tid | REAL_HOTSPOT_JDK17_CAPTURE | Real HotSpot 17 same-process rotated `pid+tid` capture (`gc_01.log`, `gc_02.log`); passes `COMPARABLE` + `EXPLICIT_PID_MATCH` with paired boot-epoch drift <= 2000 ms. |
@@ -16,7 +16,7 @@ Each directory contains `gc.log` except GC-NEG-06 (`jvm_a.log`, `jvm_b.log`) and
 | GC-NEG-03 | gc_neg03_legacy_jdk8 | SYNTHETIC_EDGE_CASE | Legacy allocation failure syntax. |
 | GC-NEG-04 | gc_neg04_truncated | SYNTHETIC_EDGE_CASE | BT-01 cut immediately after the concurrent cycle starts. |
 | GC-NEG-05 | gc_neg05_missing_meta | SYNTHETIC_EDGE_CASE | No banner or clocks. Ratio unavailable. |
-| GC-NEG-06 | gc_neg06_incomparable | SYNTHETIC_EDGE_CASE | Two files with different PIDs. Do not combine the four Mixed samples. |
+| GC-NEG-06 | gc_neg06_incomparable | SYNTHETIC_EDGE_CASE | Two files with different PIDs (`[101]` vs `[202]`, evaluated with `--numeric-decorator-layout pid-only`). Do not combine the four Mixed samples. |
 | GC-NEG-07 | gc_neg07_redaction | SYNTHETIC_EDGE_CASE | Fake token, URL, IP and path in a Full pause. Compare default, `--redact` and `--no-redact` on this input only. |
 | GC-NEG-08 | gc_bt01_healthy_g1 | REAL_HOTSPOT_JDK21_CAPTURE | Separate runs with `--max-bytes 900` and `--max-file-bytes 100`. |
 
@@ -63,7 +63,7 @@ mvn -B -Dtest=GcFixtureBlindTest test
 ```
 
 > **Decorator & clock contract notes**:
-> - HotSpot Unified Logging emits `[pid]` and `[tid]` in canonical `[pid][tid]` order when both are enabled, and as plain `[%d]` with no prefix when only one is enabled. A single varying numeric decorator is treated as unknown (`pid = null` + warning) rather than mislabeling TID as PID; a degenerate single-thread `tid`-only log with only one distinct integer is syntactically indistinguishable from `pid`-only in HotSpot unified logs.
+> - HotSpot Unified Logging emits `[pid]` and `[tid]` in canonical `[pid][tid]` order when both are enabled, and as plain `[%d]` with no prefix when only one is enabled. Under default `--numeric-decorator-layout auto`, a single numeric decorator `[N]` is NEVER trusted as an explicit PID (`pid = null` + warning) so single-thread `tid`-only slices cannot be mislabeled as `EXPLICIT_PID_MATCH`; pass `--numeric-decorator-layout pid-only` when the log is known to use `pid` without `tid`.
 > - Paired wall-clock vs uptime boot-epoch (`wall - uptime`) drift exceeding `2000 ms` is conservatively refused as `INCOMPARABLE_LOGS` without claiming that clock mismatch proves separate physical JVM processes.
 
 JUnit replays the frozen inputs without a live JVM workload. It also compares all nine regenerated synthetic files to the originals with line endings normalized to LF.

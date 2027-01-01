@@ -48,14 +48,16 @@ final class ProfileSemanticValidator {
             require(!flame && h.totals_reconciled() != codes.contains("TOTAL_MISMATCH"));
             int totalLine = singleLine(report.evidence().get(h.total_evidence_id()));
             int rank = 0, previousLine = 0;
-            long remaining = h.total_bytes(), instances = h.total_instances();
+            long remaining = h.total_bytes(), instances = h.total_instances(), previousBytes = Long.MAX_VALUE;
             for (Row row : h.top_classes()) {
                 int line = singleLine(report.evidence().get(row.evidence_id()));
                 require(line > previousLine && line < totalLine);
                 previousLine = line;
                 rank++;
                 require(row.rank() == rank && row.bytes() >= 0 && row.instances() >= 0
+                        && row.bytes() <= previousBytes
                         && row.bytes() <= remaining && row.instances() <= instances);
+                previousBytes = row.bytes();
                 remaining -= row.bytes();
                 instances -= row.instances();
             }

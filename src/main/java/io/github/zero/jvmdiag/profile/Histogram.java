@@ -10,7 +10,7 @@ final class Histogram {
     private static final Pattern ROW = Pattern.compile("(\\d+):\\s+(\\d+)\\s+(\\d+)\\s+(\\S+)(?:\\s+\\([^)]*\\))?");
     private static final Pattern TOTAL = Pattern.compile("Total\\s+(\\d+)\\s+(\\d+)");
     private final List<Row> rows = new ArrayList<>();
-    private long instances, bytes;
+    private long instances, bytes, previousBytes = Long.MAX_VALUE;
     private int totalLine, rowCount;
     private boolean matched, header, pidSeen;
 
@@ -42,6 +42,8 @@ final class Histogram {
         if (rank != rowCount) throw new IllegalArgumentException();
         long count = Long.parseLong(row.group(2));
         long size = Long.parseLong(row.group(3));
+        if (size > previousBytes) throw new IllegalArgumentException();
+        previousBytes = size;
         instances = Math.addExact(instances, count);
         bytes = Math.addExact(bytes, size);
         if (rank <= top) rows.add(new Row(rank, count, size, Redactor.redact(row.group(4), redact),

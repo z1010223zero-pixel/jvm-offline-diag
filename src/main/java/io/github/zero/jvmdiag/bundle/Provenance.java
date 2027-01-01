@@ -1,15 +1,34 @@
 package io.github.zero.jvmdiag.bundle;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import java.io.BufferedReader;
 import java.io.IOException;
-import java.nio.file.*;
-import java.time.*;
-import java.util.*;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.DateTimeException;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.HexFormat;
 import java.util.regex.Pattern;
 
 import static io.github.zero.jvmdiag.jstack.ComparabilityChecker.DEFAULT_MAX_WINDOW_MINUTES;
 
-/** Compare raw declarations privately. Only the decision leaves this gate. */
+/** Compare raw declarations privately, cryptographically bound to the exact analyzed bytes. */
 final class Provenance {
     private static final Pattern HEADER = Pattern.compile(
             "^#\\s*(jvm_instance_id|capture_session|host|hostname|host_id|pid|timestamp|capture_timestamp)\\s*=\\s*(\\S+)\\s*$");
@@ -20,52 +39,151 @@ final class Provenance {
     private final List<LocalDateTime> local = new ArrayList<>();
     private boolean conflict, missing;
 
+    record Snapshot(String sha256, long byteSize, int lineCount, boolean limitExceeded,
+                    List<Map.Entry<String, String>> identityHeaders, List<String> timestampHeaders) {}
+
     static boolean header(String line) {
         return HEADER.matcher(line).matches();
     }
 
-    void add(JsonNode report, List<Path> files) throws IOException {
+    /** Single bounded read capturing full SHA-256, exact byte/line counts, and leading provenance headers. */
+    static Snapshot capture(Path path, String kind, long maxFileBytes, int maxLines) throws IOException {
+        long statSize = Files.size(path);
+        if (statSize > maxFileBytes) {
+            return new Snapshot(null, statSize, 0, true, List.of(), List.of());
+        }
+        MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+        var idHeaders = new ArrayList<Map.Entry<String, String>>();
+        var tsHeaders = new ArrayList<String>();
+        long totalBytes = 0;
+        int lineCount = 0;
+        boolean inHeader = true;
+        try (var raw = new DigestInputStream(Files.newInputStream(path), digest) {
+            long count;
+            boolean overflow;
+            @Override public int read(byte[] b, int off, int len) throws IOException {
+                int n = super.read(b, off, len);
+                if (n > 0) {
+                    count += n;
+                    if (count > maxFileBytes) {
+                        overflow = true;
+                        return -1;
+                    }
+                }
+                return n;
+            }
+            @Override public int read() throws IOException {
+                int b = super.read();
+                if (b >= 0) {
+                    count++;
+                    if (count > maxFileBytes) {
+                        overflow = true;
+                        return -1;
+                    }
+                }
+                return b;
+            }
+        }; var reader = new BufferedReader(new InputStreamReader(raw, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                lineCount++;
+                if (raw.overflow || lineCount > maxLines) {
+                    return new Snapshot(null, raw.count, lineCount - 1, true, List.of(), List.of());
+                }
+                if (inHeader) {
+                    String trimmed = line.strip();
+                    if (trimmed.isEmpty()) continue;
+                    if (!trimmed.startsWith("#")) {
+                        if (kind.equals("jstack") && !trimmed.startsWith("\"")) continue;
+                        inHeader = false;
+                        continue;
+                    }
+                    var match = HEADER.matcher(trimmed);
+                    if (!match.matches()) continue;
+                    String key = match.group(1), value = match.group(2);
+                    if (key.equals("timestamp") || key.equals("capture_timestamp")) {
+                        tsHeaders.add(value);
+                    } else {
+                        if (key.equals("hostname") || key.equals("host_id")) key = "host";
+                        idHeaders.add(Map.entry(key, value));
+                    }
+                }
+            }
+            if (raw.overflow) {
+                return new Snapshot(null, raw.count, lineCount, true, List.of(), List.of());
+            }
+            totalBytes = raw.count;
+        }
+        String sha256 = HexFormat.of().formatHex(digest.digest());
+        return new Snapshot(sha256, totalBytes, lineCount, false, List.copyOf(idHeaders), List.copyOf(tsHeaders));
+    }
+
+    void add(JsonNode report, List<Snapshot> snapshots) {
         String kind = report.path("source_type").asText();
         kinds.add(kind);
         conflict |= "INCOMPARABLE".equals(report.at("/comparability/status").asText());
+        boolean reportHitLimit = false;
+        boolean reportRefusedForCorrelation = false;
+        for (var ref : report.path("refusals")) {
+            String code = ref.path("code").asText();
+            if ("INPUT_LIMIT_EXCEEDED".equals(code)) reportHitLimit = true;
+            if (code.equals("INPUT_LIMIT_EXCEEDED") || code.equals("UNSUPPORTED_FORMAT")
+                    || code.equals("UNSUPPORTED_COLLECTOR") || code.equals("INVALID_INPUT")) {
+                reportRefusedForCorrelation = true;
+            }
+        }
         int index = 0;
         for (var input : report.path("inputs")) {
-            Path path = files.get(index++);
-            // A strict header re-read can turn a corrupt GC child's refusal into a
-            // bundle I/O error depending on where the decoder encounters bad bytes.
-            if (!input.path("file_hash_sha256").isTextual()
-                    || kind.equals("gc") && input.path("detected_log_format").asText().equals("UNKNOWN")) {
+            if (index >= snapshots.size()) {
+                conflict = true;
+                break;
+            }
+            Snapshot snap = snapshots.get(index++);
+            if (!input.path("file_hash_sha256").isTextual()) {
+                if (snap.limitExceeded() && reportHitLimit) {
+                    missing = true;
+                } else {
+                    conflict = true;
+                }
+                continue;
+            }
+            String analyzedHash = input.get("file_hash_sha256").asText();
+            long analyzedBytes = input.path("byte_size").asLong(-1L);
+            int analyzedLines = input.path("line_count").asInt(-1);
+            if (snap.limitExceeded()
+                    || snap.sha256() == null
+                    || !snap.sha256().equals(analyzedHash)
+                    || snap.byteSize() != analyzedBytes
+                    || snap.lineCount() != analyzedLines) {
+                conflict = true;
+                continue;
+            }
+            if (reportRefusedForCorrelation
+                    || (kind.equals("gc") && !"UNIFIED_XLOG_GC".equals(input.path("detected_log_format").asText()))) {
                 missing = true;
                 continue;
             }
             Set<String> present = new HashSet<>();
-            try (var reader = Files.newBufferedReader(path)) {
-                for (int i = 0; i < input.path("line_count").asInt(); i++) {
-                    String line = reader.readLine();
-                    if (line == null) break;
-                    line = line.strip();
-                    if (line.isEmpty()) continue;
-                    if (!line.startsWith("#")) {
-                        if (kind.equals("jstack") && !line.startsWith("\"")) continue;
-                        break;
-                    }
-                    var match = HEADER.matcher(line);
-                    if (!match.matches()) continue;
-                    String key = match.group(1), value = match.group(2);
-                    if (key.equals("timestamp") || key.equals("capture_timestamp")) {
-                        clock(value, present);
-                    } else {
-                        if (key.equals("hostname") || key.equals("host_id")) key = "host";
-                        identity(key, value, present);
-                    }
-                }
+            for (var h : snap.identityHeaders()) {
+                identity(h.getKey(), h.getValue(), present);
+            }
+            for (var ts : snap.timestampHeaders()) {
+                clock(ts, present);
             }
             if (input.hasNonNull("pid")) identity("pid", input.get("pid").asText(), present);
             for (String key : List.of("dump_timestamp", "first_timestamp", "last_timestamp"))
                 if (input.hasNonNull(key)) clock(input.get(key).asText(), present);
             missing |= !present.containsAll(List.of("host", "jvm_instance_id", "time"));
         }
-        missing |= index != files.size();
+        if (index != snapshots.size()) {
+            if (reportHitLimit) missing = true;
+            else conflict = true;
+        }
     }
 
     private void identity(String key, String value, Set<String> present) {

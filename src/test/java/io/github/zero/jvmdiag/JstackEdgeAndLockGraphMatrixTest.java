@@ -117,6 +117,41 @@ class JstackEdgeAndLockGraphMatrixTest {
         assertEquals("VERIFIED_LOCK_CYCLE", report.confirmedFacts().get(0).code());
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "3,demo.LockSupport.parkNanosHelper",
+            "3,demo.LockSupport.parkUntilDeadline",
+            "3,demo.ConditionObject.awaitReady",
+            "3,demo.Retry.tryAcquireNanosWrapper",
+            "4,demo.Retry.doAcquireNanosStep"
+    })
+    void lookalikeApplicationCallerBelowExclusiveAcquireDoesNotSuppressCycle(int n, String appCaller) throws Exception {
+        String body = ring(n, false, "    at " + appCaller + "(App.java:42)\n");
+        var report = analyze(body, 12_288);
+        assertEquals(1, report.confirmedFacts().size());
+        var fact = report.confirmedFacts().get(0);
+        assertEquals("VERIFIED_LOCK_CYCLE", fact.code());
+        assertEquals(IntStream.range(0, n).mapToObj(i -> "worker-" + i).toList(),
+                fact.details().get("cycle_threads"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "java.base@17/java.util.concurrent.locks.LockSupport.parkNanos",
+            "java.util.concurrent.locks.LockSupport.parkUntil",
+            "java.base@17/java.util.concurrent.locks.AbstractQueuedSynchronizer.tryAcquireNanos",
+            "java.util.concurrent.locks.AbstractQueuedSynchronizer.doAcquireNanos",
+            "java.base@17/java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.await",
+            "java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.awaitUninterruptibly",
+            "java.base@17/java.util.concurrent.locks.ReentrantLock.tryLock"
+    })
+    void realJdkTimedOrConditionWaitFrameExcludesCycle(String excludedJdkFrame) throws Exception {
+        String body = ring(3, false, "    at " + excludedJdkFrame + "(Lock.java:99)\n");
+        var report = analyze(body, 12_288);
+        assertFalse(report.budgetExceeded());
+        assertTrue(report.confirmedFacts().isEmpty());
+    }
+
     @Test
     void spinningOwnersAndStarvedWaitersDoNotProveDeadlock() throws Exception {
         var body = new StringBuilder();

@@ -61,10 +61,24 @@ class GcComparabilityAndRefusalTest extends GcTestSupport {
         assertTrue(ok.comparability().checks().stream()
                 .anyMatch(c -> c.check().equals("PID_MATCH") && c.passed() && c.detail().contains("Inferred")));
         assertEquals(1, ok.signals().size());
+        // Under default AUTO, single numeric decorator [100] cannot claim EXPLICIT_PID_MATCH.
         var one = a.replace("[info]", "[100][info]");
         var two = b.replace("[info]", "[100][info]");
-        assertEquals("EXPLICIT_PID_MATCH", analyze(one, two).comparability().identityProvenance());
-        refused(analyze(one, two.replace("[100]", "[101]")), "INCOMPARABLE_LOGS");
+        assertEquals("INFERRED_UPTIME_CONTINUITY", analyze(one, two).comparability().identityProvenance());
+        // With explicit PID_ONLY layout, [100] claims EXPLICIT_PID_MATCH and [100] vs [101] is refused.
+        var pidOnlyOpts = new GcAnalyzer.Options(true, 12288, 30, 10_000_000L, 100_000,
+                GcLogParser.NumericDecoratorLayout.PID_ONLY);
+        var pidOne = log(one);
+        var pidTwo = log(two);
+        var pidTwoDiff = log(two.replace("[100]", "[101]"));
+        assertEquals("EXPLICIT_PID_MATCH",
+                new GcAnalyzer(mapper).analyze(List.of(pidOne, pidTwo), pidOnlyOpts).comparability().identityProvenance());
+        refused(new GcAnalyzer(mapper).analyze(List.of(pidOne, pidTwoDiff), pidOnlyOpts), "INCOMPARABLE_LOGS");
+        // Under default AUTO, two numeric decorators [pid][tid] extract PID unambiguously.
+        var ptOne = a.replace("[info]", "[100][11][info]");
+        var ptTwo = b.replace("[info]", "[100][12][info]");
+        assertEquals("EXPLICIT_PID_MATCH", analyze(ptOne, ptTwo).comparability().identityProvenance());
+        refused(analyze(ptOne, ptTwo.replace("[100]", "[101]")), "INCOMPARABLE_LOGS");
         refused(analyze(a, a), "INCOMPARABLE_LOGS");
         assertEquals(ok.summary().nonGcPauseTimeRatio(), analyze(b, a).summary().nonGcPauseTimeRatio());
         refused(analyze(a, b.replace("[4s]", "[2000s]")), "INCOMPARABLE_LOGS");
@@ -89,14 +103,17 @@ class GcComparabilityAndRefusalTest extends GcTestSupport {
     }
 
     @Test void reportsWallClockGapInChronologicalOrder() throws Exception {
-        String a = pause(1, MIXED, 10).replace("[1s]", "[2026-12-31T12:00:00Z][100]");
-        String b = pause(2, MIXED, 20).replace("[2s]", "[2026-12-31T12:01:00Z][100]");
+        String a = pause(1, MIXED, 10).replace("[1s]", "[2026-12-31T12:00:00Z][100][11]");
+        String b = pause(2, MIXED, 20).replace("[2s]", "[2026-12-31T12:01:00Z][100][12]");
         var r = analyze(b, a);
         assertEquals("COMPARABLE", r.comparability().status());
         assertEquals("WALL_CLOCK", r.summary().windowSource());
         assertTrue(r.parseWarnings().stream().anyMatch(w -> w.contains("gap between g2 and g1")
                 && w.contains("60000.0 ms")));
-        refused(analyze(b.replace("[100]", "[1s][100]"), a.replace("[100]", "[2s][100]")),
+        refused(analyze(b.replace("[100][12]", "[1s][100][12]"), a.replace("[100][11]", "[2s][100][11]")),
+                "INCOMPARABLE_LOGS");
+        // Without uptime and with only an ambiguous single numeric decorator under AUTO, identity is unverified.
+        refused(analyze(b.replace("[100][12]", "[100]"), a.replace("[100][11]", "[100]")),
                 "INCOMPARABLE_LOGS");
     }
 

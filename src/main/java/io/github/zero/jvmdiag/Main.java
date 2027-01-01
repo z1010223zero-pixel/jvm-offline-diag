@@ -6,6 +6,7 @@ import io.github.zero.jvmdiag.jstack.ComparabilityChecker;
 import io.github.zero.jvmdiag.jstack.JstackAnalyzer;
 import io.github.zero.jvmdiag.jstack.JstackParser;
 import io.github.zero.jvmdiag.gc.GcAnalyzer;
+import io.github.zero.jvmdiag.gc.GcLogParser;
 import io.github.zero.jvmdiag.gc.GcBudgetPruner;
 import io.github.zero.jvmdiag.profile.ProfileAnalyzer;
 import io.github.zero.jvmdiag.bundle.BundleAnalyzer;
@@ -85,6 +86,7 @@ public final class Main {
         int maxWindowMinutes = ComparabilityChecker.DEFAULT_MAX_WINDOW_MINUTES;
         long maxFileBytes = JstackParser.DEFAULT_MAX_FILE_BYTES;
         int maxLines = JstackParser.DEFAULT_MAX_LINES;
+        GcLogParser.NumericDecoratorLayout numericDecoratorLayout = GcLogParser.NumericDecoratorLayout.AUTO;
         List<Path> files = new ArrayList<>();
 
         try {
@@ -124,6 +126,15 @@ public final class Main {
                     }
                     case "--max-file-bytes" -> maxFileBytes = parsePositiveLong(arg, requireValue(args, ++i, arg));
                     case "--max-lines" -> maxLines = parsePositiveInt(arg, requireValue(args, ++i, arg));
+                    case "--numeric-decorator-layout" -> {
+                        if (!gc) throw new IllegalArgumentException(usage);
+                        String rawLayout = requireValue(args, ++i, arg);
+                        try {
+                            numericDecoratorLayout = GcLogParser.NumericDecoratorLayout.parseOption(rawLayout);
+                        } catch (IllegalArgumentException ex) {
+                            throw new IllegalArgumentException("Invalid value for --numeric-decorator-layout (expected auto|pid-only|tid-only|pid-tid)");
+                        }
+                    }
                     default -> {
                         if (arg.startsWith("-")) {
                             err.println("Unknown option");
@@ -165,7 +176,7 @@ public final class Main {
                         redact, maxBytes, maxFileBytes, maxLines);
             } else if (gc) {
                 report = new GcAnalyzer(mapper).analyze(files,
-                        new GcAnalyzer.Options(redact, maxBytes, maxWindowMinutes, maxFileBytes, maxLines));
+                        new GcAnalyzer.Options(redact, maxBytes, maxWindowMinutes, maxFileBytes, maxLines, numericDecoratorLayout));
             } else {
                 report = new JstackAnalyzer(mapper).analyze(files,
                         new JstackAnalyzer.Options(redact, maxBytes, maxWindowMinutes, maxFileBytes, maxLines));

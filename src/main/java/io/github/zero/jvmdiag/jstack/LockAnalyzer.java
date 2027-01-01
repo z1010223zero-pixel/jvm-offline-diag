@@ -51,6 +51,25 @@ public final class LockAnalyzer {
             "java.util.concurrent.locks.ReentrantReadWriteLock$WriteLock.lockInterruptibly"
     );
 
+    private static final Set<String> EXCLUDED_ACQUIRE_OR_WAIT_METHODS = Set.of(
+            "java.util.concurrent.locks.LockSupport.parkNanos",
+            "java.util.concurrent.locks.LockSupport.parkUntil",
+            "java.util.concurrent.locks.AbstractQueuedSynchronizer.tryAcquireNanos",
+            "java.util.concurrent.locks.AbstractQueuedSynchronizer.doAcquireNanos",
+            "java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.await",
+            "java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.awaitNanos",
+            "java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.awaitUninterruptibly",
+            "java.util.concurrent.locks.AbstractQueuedSynchronizer$ConditionObject.awaitUntil",
+            "java.util.concurrent.locks.AbstractQueuedLongSynchronizer.tryAcquireNanos",
+            "java.util.concurrent.locks.AbstractQueuedLongSynchronizer.doAcquireNanos",
+            "java.util.concurrent.locks.AbstractQueuedLongSynchronizer$ConditionObject.await",
+            "java.util.concurrent.locks.AbstractQueuedLongSynchronizer$ConditionObject.awaitNanos",
+            "java.util.concurrent.locks.AbstractQueuedLongSynchronizer$ConditionObject.awaitUninterruptibly",
+            "java.util.concurrent.locks.AbstractQueuedLongSynchronizer$ConditionObject.awaitUntil",
+            "java.util.concurrent.locks.ReentrantLock.tryLock",
+            "java.util.concurrent.locks.ReentrantReadWriteLock$WriteLock.tryLock"
+    );
+
     public record LockAnalysisResult(
             List<ConfirmedFact> confirmedFacts,
             List<LockContentionItem> lockContentionTop,
@@ -400,23 +419,28 @@ public final class LockAnalyzer {
         boolean hasExclusiveAcquireFrame = false;
         int depth = Math.min(10, thread.stackFrames().size());
         for (int i = 0; i < depth; i++) {
-            String frame = thread.stackFrames().get(i);
-            if (frame.contains("LockSupport.parkNanos")
-                    || frame.contains("LockSupport.parkUntil")
-                    || frame.contains("tryAcquireNanos")
-                    || frame.contains("doAcquireNanos")
-                    || frame.contains("ConditionObject.await")) {
+            String method = extractQualifiedMethod(thread.stackFrames().get(i));
+            if (EXCLUDED_ACQUIRE_OR_WAIT_METHODS.contains(method)) {
                 return false;
             }
-            // Match the full method, ignoring any module prefix and source location.
-            int end = frame.indexOf('(');
-            if (end < 0) end = frame.length();
-            String method = frame.substring(frame.lastIndexOf('/', end) + 1, end);
             if (EXCLUSIVE_ACQUIRE_METHODS.contains(method)) {
                 hasExclusiveAcquireFrame = true;
             }
         }
         return hasExclusiveAcquireFrame;
+    }
+
+    private static String extractQualifiedMethod(String frame) {
+        String trimmed = frame.trim();
+        if (trimmed.startsWith("at ")) {
+            trimmed = trimmed.substring(3).trim();
+        }
+        int end = trimmed.indexOf('(');
+        if (end < 0) {
+            end = trimmed.length();
+        }
+        int slash = trimmed.lastIndexOf('/', end);
+        return trimmed.substring(slash + 1, end).trim();
     }
 
     private static ParsedThread resolveFooterThread(

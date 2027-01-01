@@ -34,6 +34,7 @@ public final class BundleSemanticValidator {
         var kinds = new HashSet<String>();
         var eligible = new HashSet<String>();
         var owners = new HashMap<String, String>();
+        var ownerReports = new HashMap<String, JsonNode>();
         for (var report : root.path("reports")) {
             String kind = report.path("source_type").asText();
             kinds.add(kind);
@@ -60,6 +61,7 @@ public final class BundleSemanticValidator {
                 String id = entry.getKey(), source = item.path("source_file_id").asText();
                 require(id.equals(item.path("evidence_id").asText()) && id.startsWith("ev-" + source + "-")
                         && owners.putIfAbsent(id, kind) == null);
+                ownerReports.put(id, report);
                 var range = item.path("raw_line_range");
                 require(range.size() == 2 && range.path(0).asInt() > 0
                         && range.path(1).asInt() >= range.path(0).asInt()
@@ -80,12 +82,43 @@ public final class BundleSemanticValidator {
             require(signal.path("basis").asText().equals(matched ? "SHARED_PROFILE_CLASS" : "ARTIFACT_SET"));
             var linked = new HashSet<String>();
             for (var id : signal.path("evidence_ids")) {
-                String owner = owners.get(id.asText());
-                require(owner != null && linked.add(owner));
-                if (pair.containsKey(owner)) require(pair.get(owner).equals(id.asText()));
+                String eid = id.asText();
+                String owner = owners.get(eid);
+                JsonNode ownerReport = ownerReports.get(eid);
+                require(owner != null && ownerReport != null && linked.add(owner));
+                require(isValidObservationAnchor(ownerReport, owner, eid));
+                if (pair.containsKey(owner)) require(pair.get(owner).equals(eid));
             }
             require(linked.size() >= 2 && linked.equals(eligible));
         }
+    }
+
+    private static boolean isValidObservationAnchor(JsonNode report, String kind, String evidenceId) {
+        return switch (kind) {
+            case "gc" -> report.at("/summary/complete_events").asInt(0) > 0
+                    && BundleAnalyzer.isGcEventEvidence(report, evidenceId);
+            case "histo" -> containsEvidenceId(report.at("/summary/top_classes"), evidenceId);
+            case "flame" -> containsEvidenceId(report.at("/summary/top_self"), evidenceId)
+                    || containsEvidenceId(report.at("/summary/top_inclusive"), evidenceId);
+            case "jstack" -> {
+                int total = 0;
+                var counts = report.at("/summary/total_threads_per_dump");
+                if (counts.isObject()) {
+                    var it = counts.elements();
+                    while (it.hasNext()) total += it.next().asInt(0);
+                }
+                yield total > 0 && report.path("evidence").has(evidenceId);
+            }
+            default -> false;
+        };
+    }
+
+    private static boolean containsEvidenceId(JsonNode arrayNode, String evidenceId) {
+        if (!arrayNode.isArray()) return false;
+        for (var item : arrayNode) {
+            if (evidenceId.equals(item.path("evidence_id").asText())) return true;
+        }
+        return false;
     }
 
     private static void checkReferences(JsonNode node, JsonNode index) {

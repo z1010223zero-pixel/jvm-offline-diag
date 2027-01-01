@@ -35,6 +35,25 @@ class ProfileUnitTest {
         assertFalse(h.summarize(index).totals_reconciled());
     }
 
+    @Test void enforcesNonIncreasingBytesOrderAcrossAllRows() {
+        // Equal-bytes tie is valid.
+        var tie = new Histogram();
+        var tieIdx = new EvidenceIndex("h0");
+        tie.accept("num #instances #bytes class name", 1, 1, true, tieIdx);
+        tie.accept("1: 2 64 [B", 2, 1, true, tieIdx);
+        tie.accept("2: 1 64 java.lang.String", 3, 1, true, tieIdx);
+        tie.accept("Total 3 128", 4, 1, true, tieIdx);
+        assertTrue(tie.summarize(tieIdx).totals_reconciled());
+
+        // Inverted bytes order (16B then 1600B) even with --top 1 must be rejected.
+        var inv = new Histogram();
+        var invIdx = new EvidenceIndex("h0");
+        inv.accept("num #instances #bytes class name", 1, 1, true, invIdx);
+        inv.accept("1: 1 16 app.Small", 2, 1, true, invIdx);
+        assertThrows(IllegalArgumentException.class,
+                () -> inv.accept("2: 1 1600 app.Big", 3, 1, true, invIdx));
+    }
+
     @ParameterizedTest @ValueSource(booleans = {true, false})
     void rejectsBrokenEvidenceAndWrongByteCounts(boolean flame) throws Exception {
         var r = new ProfileAnalyzer(new ObjectMapper()).analyze(

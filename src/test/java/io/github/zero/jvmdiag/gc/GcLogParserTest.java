@@ -17,13 +17,19 @@ class GcLogParserTest extends GcTestSupport {
                 [11ms][42][info][gc,metaspace] GC(7) Metaspace: 2048K(3M)->1024K(3M)
                 [12ms][42][info][gc          ] GC(7) Pause Young (Normal) (G1 Evacuation Pause) 50M->512K(1G) 2.0ms
                 """.replace("\n", "\r\n"));
+        // Under default AUTO, single numeric decorator [42] is ambiguous (pid vs tid) and never claims explicit PID.
         var parsed = new GcLogParser().parse(path, "g9", Files.size(path), 7);
         var input = parsed.input();
         assertEquals(7, input.lineCount());
         assertEquals(Files.size(path), input.byteSize());
         assertEquals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path))),
                 input.fileHashSha256());
-        assertEquals("42", input.pid());
+        assertNull(input.pid());
+        assertTrue(parsed.warnings().stream().anyMatch(w -> w.contains("Ambiguous single numeric decorator")));
+        // When explicitly declared as PID_ONLY, [42] is extracted as PID 42.
+        var parsedPidOnly = new GcLogParser().parse(path, "g9", Files.size(path), 7, true,
+                GcLogParser.NumericDecoratorLayout.PID_ONLY);
+        assertEquals("42", parsedPidOnly.input().pid());
         assertEquals("INFERRED_FROM_EVENTS", input.collectorProvenance());
         assertEquals("2026-12-30T10:15:30.123+0000", input.firstTimestamp());
         var e = parsed.events().get(0);

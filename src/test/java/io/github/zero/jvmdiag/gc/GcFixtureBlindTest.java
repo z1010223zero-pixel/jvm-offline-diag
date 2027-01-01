@@ -128,7 +128,7 @@ class GcFixtureBlindTest extends GcTestSupport {
     }
 
     @Test void neg06DifferentPids() throws Exception {
-        var r = cli("gc_neg06_incomparable").report();
+        var r = cli("gc_neg06_incomparable", "--numeric-decorator-layout", "pid-only").report();
         refused(r, "INCOMPARABLE_LOGS");
         assertEquals(2, r.inputs().size());
         assertEquals("INCOMPARABLE", r.comparability().status());
@@ -160,12 +160,29 @@ class GcFixtureBlindTest extends GcTestSupport {
     }
 
     @Test void realJdk17DecoratorLayoutsAndRotationControls() throws Exception {
-        // Real HotSpot JDK 17.0.21.1 PID-only
-        var pidOnly = cli("gc_jdk17_pid_only").report();
-        assertEquals("SINGLE_FILE", pidOnly.comparability().status());
-        assertEquals("G1_ONLY", pidOnly.comparability().collectorStatus());
-        assertNotNull(pidOnly.inputs().get(0).pid());
-        assertTrue(pidOnly.refusals().isEmpty());
+        // Real HotSpot JDK 17.0.21.1 PID-only: under default AUTO single numeric decorator is left null with warning,
+        // and under explicit --numeric-decorator-layout pid-only the constant PID is extracted cleanly.
+        var pidOnlyAuto = cli("gc_jdk17_pid_only").report();
+        assertEquals("SINGLE_FILE", pidOnlyAuto.comparability().status());
+        assertEquals("G1_ONLY", pidOnlyAuto.comparability().collectorStatus());
+        assertNull(pidOnlyAuto.inputs().get(0).pid());
+        assertTrue(pidOnlyAuto.parseWarnings().stream().anyMatch(w -> w.contains("Ambiguous single numeric decorator")));
+        assertTrue(pidOnlyAuto.refusals().isEmpty());
+
+        var pidOnlyDeclared = cli("gc_jdk17_pid_only", "--numeric-decorator-layout", "pid-only").report();
+        assertEquals("SINGLE_FILE", pidOnlyDeclared.comparability().status());
+        assertNotNull(pidOnlyDeclared.inputs().get(0).pid());
+        assertTrue(pidOnlyDeclared.refusals().isEmpty());
+
+        // DOT-015 Audit 026 negative control: constant-TID slices of real JDK 17 tid-only capture (lines 20-49 & 50-109)
+        // must NEVER claim pid != null or EXPLICIT_PID_MATCH under default AUTO.
+        List<String> tidLines = Files.readAllLines(ROOT.resolve("gc_jdk17_tid_only/gc.log"));
+        String slice1 = String.join("\n", tidLines.subList(19, Math.min(49, tidLines.size()))) + "\n";
+        String slice2 = String.join("\n", tidLines.subList(49, Math.min(109, tidLines.size()))) + "\n";
+        var tidSlices = analyze(slice1, slice2);
+        assertNull(tidSlices.inputs().get(0).pid());
+        assertNull(tidSlices.inputs().get(1).pid());
+        assertNotEquals("EXPLICIT_PID_MATCH", tidSlices.comparability().identityProvenance());
 
         // Real HotSpot JDK 17.0.21.1 PID+TID (multiple distinct TIDs, constant PID)
         var pidTid = cli("gc_jdk17_pid_tid").report();

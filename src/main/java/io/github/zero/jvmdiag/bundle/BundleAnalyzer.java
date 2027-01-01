@@ -21,6 +21,13 @@ public final class BundleAnalyzer {
     public ObjectNode analyze(Map<String, List<Path>> groups, String event, String unit,
                               boolean redact, int cap, long fileLimit, int lines)
             throws IOException, NoSuchAlgorithmException {
+        return analyze(groups, event, unit, redact, cap, fileLimit, lines, null);
+    }
+
+    /** Package-private overload allowing deterministic tests between provenance capture and sub-analysis. */
+    ObjectNode analyze(Map<String, List<Path>> groups, String event, String unit,
+                       boolean redact, int cap, long fileLimit, int lines, Runnable betweenPhases)
+            throws IOException, NoSuchAlgorithmException {
         var root = mapper.createObjectNode().put("schema_version", "1.0.0").put("tool_version", "0.2.0")
                 .put("source_type", "bundle").put("redacted", redact).put("leak_confirmed", false)
                 .put("budget_exceeded", false);
@@ -32,18 +39,39 @@ public final class BundleAnalyzer {
         int window = ComparabilityChecker.DEFAULT_MAX_WINDOW_MINUTES;
         // Even tiny outer budgets need the original comparability decisions.
         int inner = Math.max(cap, BudgetPruner.DEFAULT_MAX_BYTES);
+
+        // Capture provenance snapshots in a single bounded pass per file before sub-analysis.
+        var snapshotsByKind = new LinkedHashMap<String, List<Provenance.Snapshot>>();
         for (var entry : groups.entrySet()) {
+            String kind = entry.getKey();
+            if (!Set.of("jstack", "gc", "flame", "histo").contains(kind)) {
+                throw new IllegalArgumentException("Unknown artifact");
+            }
+            var snaps = new ArrayList<Provenance.Snapshot>();
+            for (Path path : entry.getValue()) {
+                snaps.add(Provenance.capture(path, kind, fileLimit, lines));
+            }
+            snapshotsByKind.put(kind, snaps);
+        }
+
+        if (betweenPhases != null) {
+            betweenPhases.run();
+        }
+
+        for (var entry : groups.entrySet()) {
+            String kind = entry.getKey();
             var files = entry.getValue();
-            switch (entry.getKey()) {
-                case "jstack" -> add(reports, gate, files, new JstackAnalyzer(mapper).analyze(files,
+            var snaps = snapshotsByKind.get(kind);
+            switch (kind) {
+                case "jstack" -> add(reports, gate, snaps, new JstackAnalyzer(mapper).analyze(files,
                         new JstackAnalyzer.Options(redact, inner, window, fileLimit, lines)));
-                case "gc" -> add(reports, gate, files, new GcAnalyzer(mapper).analyze(files,
+                case "gc" -> add(reports, gate, snaps, new GcAnalyzer(mapper).analyze(files,
                         new GcAnalyzer.Options(redact, inner, window, fileLimit, lines)));
                 case "flame", "histo" -> {
-                    boolean flame = entry.getKey().equals("flame");
+                    boolean flame = kind.equals("flame");
                     for (int i = 0; i < files.size(); i++) {
                         Path path = files.get(i);
-                        add(reports, gate, List.of(path), new ProfileAnalyzer(mapper).analyze(path,
+                        add(reports, gate, List.of(snaps.get(i)), new ProfileAnalyzer(mapper).analyze(path,
                                 flame ? event : null, flame ? unit : null, 10, redact, inner,
                                 fileLimit, lines, i, Provenance::header));
                     }
@@ -75,9 +103,9 @@ public final class BundleAnalyzer {
         return root;
     }
 
-    private void add(ArrayNode reports, Provenance gate, List<Path> files, Object report) throws IOException {
+    private void add(ArrayNode reports, Provenance gate, List<Provenance.Snapshot> snaps, Object report) {
         JsonNode tree = mapper.valueToTree(report);
-        gate.add(tree, files);
+        gate.add(tree, snaps);
         reports.add(tree);
     }
 
@@ -114,7 +142,7 @@ public final class BundleAnalyzer {
         return false;
     }
 
-    // Prefer an observed event or ranked row over a header or histogram Total.
+    // Select an actual observed event or ranked row per artifact type; never link metadata/banners alone.
     static String observation(JsonNode report) {
         for (var reason : report.path("refusals")) {
             switch (reason.path("code").asText()) {
@@ -122,11 +150,56 @@ public final class BundleAnalyzer {
                 default -> { return null; }
             }
         }
-        for (String pointer : List.of("/summary/top_self/0/evidence_id", "/summary/top_classes/0/evidence_id",
-                "/confirmed_facts/0/evidence_ids/0", "/signals/0/evidence_ids/0")) {
-            if (report.at(pointer).isTextual()) return report.at(pointer).asText();
+        String kind = report.path("source_type").asText();
+        return switch (kind) {
+            case "flame" -> firstTextual(report, "/summary/top_self/0/evidence_id", "/summary/top_inclusive/0/evidence_id");
+            case "histo" -> firstTextual(report, "/summary/top_classes/0/evidence_id");
+            case "gc" -> {
+                if (report.at("/summary/complete_events").asInt(0) <= 0) yield null;
+                String primary = firstTextual(report,
+                        "/confirmed_facts/0/evidence_ids/0",
+                        "/signals/0/evidence_ids/0",
+                        "/summary/series/0/sample_evidence_ids/0");
+                if (primary != null && isGcEventEvidence(report, primary)) yield primary;
+                var fields = report.path("evidence").fields();
+                while (fields.hasNext()) {
+                    var entry = fields.next();
+                    if (isGcEventEvidence(report, entry.getKey())) yield entry.getKey();
+                }
+                yield null;
+            }
+            case "jstack" -> {
+                int totalThreads = 0;
+                var counts = report.at("/summary/total_threads_per_dump");
+                if (counts.isObject()) {
+                    var it = counts.elements();
+                    while (it.hasNext()) totalThreads += it.next().asInt(0);
+                }
+                if (totalThreads <= 0) yield null;
+                String primary = firstTextual(report,
+                        "/confirmed_facts/0/evidence_ids/0",
+                        "/signals/0/evidence_ids/0",
+                        "/summary/lock_contention_top/0/evidence_id",
+                        "/summary/thread_groups_top/0/evidence_id");
+                if (primary != null) yield primary;
+                var keys = report.path("evidence").fieldNames();
+                yield keys.hasNext() ? keys.next() : null;
+            }
+            default -> null;
+        };
+    }
+
+    static boolean isGcEventEvidence(JsonNode report, String evidenceId) {
+        JsonNode ev = report.path("evidence").path(evidenceId);
+        return ev.isObject() && ev.path("gc_event_type").isTextual()
+                && !ev.path("gc_event_type").asText().isBlank();
+    }
+
+    private static String firstTextual(JsonNode report, String... pointers) {
+        for (String pointer : pointers) {
+            JsonNode node = report.at(pointer);
+            if (node.isTextual() && !node.asText().isBlank()) return node.asText();
         }
-        var keys = report.path("evidence").fieldNames();
-        return keys.hasNext() ? keys.next() : null;
+        return null;
     }
 }

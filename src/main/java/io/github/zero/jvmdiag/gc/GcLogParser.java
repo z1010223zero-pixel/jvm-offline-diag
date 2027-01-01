@@ -32,6 +32,20 @@ public final class GcLogParser {
     private static final Pattern META = Pattern.compile("Metaspace: " + SIZE + "(?:\\([^)]*\\))?->" + SIZE);
     private static final Pattern LEGACY = Pattern.compile("\\[(?:Full )?GC(?:\\s|\\()");
 
+    public enum NumericDecoratorLayout {
+        AUTO, PID_ONLY, TID_ONLY, PID_TID;
+
+        public static NumericDecoratorLayout parseOption(String raw) {
+            return switch (raw) {
+                case "auto" -> AUTO;
+                case "pid-only" -> PID_ONLY;
+                case "tid-only" -> TID_ONLY;
+                case "pid-tid" -> PID_TID;
+                default -> throw new IllegalArgumentException("Invalid --numeric-decorator-layout");
+            };
+        }
+    }
+
     public static final class InputLimitExceededException extends IOException {
         final InputFileMeta input;
 
@@ -42,10 +56,15 @@ public final class GcLogParser {
     }
 
     public ParsedGcLog parse(Path path, String id, long maxBytes, int maxLines) throws IOException {
-        return parse(path, id, maxBytes, maxLines, true);
+        return parse(path, id, maxBytes, maxLines, true, NumericDecoratorLayout.AUTO);
     }
 
     public ParsedGcLog parse(Path path, String id, long maxBytes, int maxLines, boolean redact) throws IOException {
+        return parse(path, id, maxBytes, maxLines, redact, NumericDecoratorLayout.AUTO);
+    }
+
+    public ParsedGcLog parse(Path path, String id, long maxBytes, int maxLines, boolean redact,
+                             NumericDecoratorLayout layout) throws IOException {
         long size = Files.size(path);
         if (size > maxBytes) throw new InputLimitExceededException(id, size, 0, "--max-file-bytes");
         MessageDigest digest;
@@ -54,7 +73,7 @@ public final class GcLogParser {
         } catch (NoSuchAlgorithmException ex) {
             throw new IllegalStateException(ex);
         }
-        State state = new State(id, redact);
+        State state = new State(id, redact, layout == null ? NumericDecoratorLayout.AUTO : layout);
         // Check actual reads too, in case the file grew after stat.
         try (var stream = new DigestInputStream(Files.newInputStream(path), digest) {
             long bytes;
@@ -99,6 +118,7 @@ public final class GcLogParser {
     private static final class State {
         final String id;
         final boolean redact;
+        final NumericDecoratorLayout layout;
         final Set<String> collectors = new HashSet<>();
         final Map<Integer, List<EvidenceItem>> pendingMarkers = new LinkedHashMap<>();
         final List<Event> events = new ArrayList<>();
@@ -114,9 +134,10 @@ public final class GcLogParser {
         Double firstWall, lastWall, firstUp, lastUp, minBootEpochMs, maxBootEpochMs;
         EvidenceItem banner;
 
-        State(String id, boolean redact) {
+        State(String id, boolean redact, NumericDecoratorLayout layout) {
             this.id = id;
             this.redact = redact;
+            this.layout = layout;
         }
 
         void warn(String reason) {
@@ -236,6 +257,34 @@ public final class GcLogParser {
                 numericLayoutAmbiguous = true;
                 return;
             }
+            if (layout == NumericDecoratorLayout.PID_ONLY) {
+                if (count != 1) {
+                    if (!numericLayoutAmbiguous) warn("Declared pid-only layout does not match decorator count; PID treated as unknown");
+                    numericLayoutAmbiguous = true;
+                    return;
+                }
+                if (singleNumericValues.size() < 4) singleNumericValues.add(tokens.get(0));
+                if (singleNumericValues.size() > 1) {
+                    conflict = true;
+                    if (!singleNumericWarned) {
+                        singleNumericWarned = true;
+                        warn("Conflicting PID in declared pid-only decorators");
+                    }
+                }
+                return;
+            }
+            if (layout == NumericDecoratorLayout.TID_ONLY) {
+                if (count != 1 && !numericLayoutAmbiguous) {
+                    numericLayoutAmbiguous = true;
+                    warn("Declared tid-only layout does not match decorator count; PID treated as unknown");
+                }
+                return;
+            }
+            if (layout == NumericDecoratorLayout.PID_TID && count != 2) {
+                if (!numericLayoutAmbiguous) warn("Declared pid-tid layout does not match decorator count; PID treated as unknown");
+                numericLayoutAmbiguous = true;
+                return;
+            }
             if (count == 2) {
                 // HotSpot Unified Logging canonical order is always [pid][tid] when both are enabled.
                 String linePid = tokens.get(0);
@@ -342,10 +391,12 @@ public final class GcLogParser {
             String format = legacy ? "LEGACY_NON_UNIFIED" : unified && !corrupt ? "UNIFIED_XLOG_GC" : "UNKNOWN";
             String resolvedPid = null;
             if (!numericLayoutAmbiguous && !conflict) {
-                if (numericArity == 2) {
+                if (numericArity == 2 && (layout == NumericDecoratorLayout.AUTO || layout == NumericDecoratorLayout.PID_TID)) {
                     resolvedPid = pairedPid;
-                } else if (numericArity == 1 && singleNumericValues.size() == 1) {
+                } else if (numericArity == 1 && layout == NumericDecoratorLayout.PID_ONLY && singleNumericValues.size() == 1) {
                     resolvedPid = singleNumericValues.iterator().next();
+                } else if (numericArity == 1 && layout == NumericDecoratorLayout.AUTO && !singleNumericWarned) {
+                    warn("Ambiguous single numeric decorator (pid or tid without explicit layout); PID treated as unknown");
                 }
             }
             var input = new InputFileMeta(id, hash, format, collector, provenance, firstRaw, lastRaw, resolvedPid, line, bytes);

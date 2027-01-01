@@ -81,6 +81,30 @@ class ProfileBlindTest {
         assertFalse(report.at("/summary/totals_reconciled").asBoolean());
     }
 
+    @Test void realJdk17HistogramPassesAndDisorderedBytesRefused() throws Exception {
+        // Real HotSpot JDK 17.0.21.1 jcmd GC.class_histogram positive control (with equal-bytes ties).
+        var real = cli("fixtures/histo/jdk17_real_histo.txt");
+        assertTrue(real.at("/summary/totals_reconciled").asBoolean());
+        assertEquals(1061176L, real.at("/summary/total_bytes").asLong());
+        assertEquals("[B", real.at("/summary/top_classes/0/class_name").asText());
+
+        // DOT-019 negative control: inverted bytes (16B then 1600B) with --top 1 must refuse INVALID_INPUT.
+        Path inverted = Files.writeString(dir.resolve("inverted.txt"),
+                "num #instances #bytes class name\n1: 1 16 app.Small\n2: 1 1600 app.Big\nTotal 2 1616\n");
+        var invReport = cli(inverted.toString(), "--top", "1");
+        assertTrue(invReport.get("summary").isNull());
+        assertTrue(invReport.get("evidence").isEmpty());
+        assertTrue(invReport.get("refusals").toString().contains("INVALID_INPUT"));
+
+        // DOT-019 negative control: disorder beyond --top 1 (rows 1..2 ok, row 3 > row 2) must also refuse INVALID_INPUT.
+        Path lateDisorder = Files.writeString(dir.resolve("late_disorder.txt"),
+                "num #instances #bytes class name\n1: 1 1600 app.A\n2: 1 16 app.B\n3: 1 32 app.C\nTotal 3 1648\n");
+        var lateReport = cli(lateDisorder.toString(), "--top", "1");
+        assertTrue(lateReport.get("summary").isNull());
+        assertTrue(lateReport.get("evidence").isEmpty());
+        assertTrue(lateReport.get("refusals").toString().contains("INVALID_INPUT"));
+    }
+
     @ParameterizedTest @ValueSource(strings = {"fixtures/flame/malformed.folded", "fixtures/histo/malformed.txt"})
     void malformedWithholdsPartialResults(String path) throws Exception {
         var report = cli(path);

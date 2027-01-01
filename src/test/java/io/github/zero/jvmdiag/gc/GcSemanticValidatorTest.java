@@ -119,6 +119,30 @@ class GcSemanticValidatorTest extends GcTestSupport {
         var compact = new GcBudgetPruner(mapper).enforceBudget(multi, 1100);
         assertTrue(compact.budgetExceeded());
         assertEquals(List.of(), validator.validate(compact, 1100));
+
+        // DOT-016: fractional or overflow gc_id must be rejected instead of silently truncated by Number.intValue().
+        var fracFact = new Finding("JVM_REPORTED_FULL_GC", "HotSpot reported a Full GC",
+                Map.of("gc_id", 2.5d), List.of("ev-g1-3"));
+        invalid(change(r.comparability(), List.of(fracFact), List.of(), r.evidence()), "gc_id");
+        var overflowFact = new Finding("JVM_REPORTED_FULL_GC", "HotSpot reported a Full GC",
+                Map.of("gc_id", 4294967298L), List.of("ev-g1-3"));
+        invalid(change(r.comparability(), List.of(overflowFact), List.of(), r.evidence()), "gc_id");
+
+        // DOT-016: real 1-input and 2-input INPUT_LIMIT_EXCEEDED reports pass validation.
+        var limitOpts = new GcAnalyzer.Options(true, 12288, 30, 10L, 100_000);
+        var singleLimit = new GcAnalyzer(mapper).analyze(List.of(log(a)), limitOpts);
+        assertEquals(List.of(), validator.validate(singleLimit, 12288));
+        var multiLimit = new GcAnalyzer(mapper).analyze(List.of(log(a), log(b)), limitOpts);
+        assertEquals("INCOMPARABLE", multiLimit.comparability().status());
+        assertEquals("UNVERIFIED", multiLimit.comparability().identityProvenance());
+        assertEquals(List.of(), validator.validate(multiLimit, 12288));
+
+        // DOT-016: mutated 2-input INPUT_LIMIT_EXCEEDED claiming COMPARABLE + EXPLICIT_PID_MATCH must be rejected.
+        var forgedLimitComp = new Comparability("COMPARABLE", "G1_ONLY", "EXPLICIT_PID_MATCH", List.of(), null);
+        var forgedLimit = new GcReport(multiLimit.schemaVersion(), multiLimit.toolVersion(), multiLimit.sourceType(),
+                true, false, null, multiLimit.inputs(), forgedLimitComp, List.of(), List.of(),
+                List.of(new Refusal("INPUT_LIMIT_EXCEEDED", "exceeded")), multiLimit.summary(), Map.of(), List.of());
+        invalid(forgedLimit, "INPUT_LIMIT_EXCEEDED");
     }
 
     @Test void rejectsLeakClaimsAndIncompatibleStates() {

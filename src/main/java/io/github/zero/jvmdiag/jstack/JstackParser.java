@@ -42,11 +42,16 @@ public final class JstackParser {
     private static final Pattern JVM_INSTANCE_HEADER = Pattern.compile("^#\\s*jvm_instance_id\\s*=\\s*(\\S+)\\s*$");
     private static final Pattern CAPTURE_SESSION_HEADER = Pattern.compile("^#\\s*capture_session\\s*=\\s*(\\S+)\\s*$");
     private static final Pattern THREAD_HEADER = Pattern.compile("^\"([^\"]+)\"\\s+(.*)$");
-    // A plain ForkJoinPool worker is also common in platform-only dumps.
-    private static final Pattern VIRTUAL = Pattern.compile(
-            "\\bVirtualThread\\b|\\bvirtual[- ]thread\\b|\\bmounted on\\b"
-            + "|^#\\d+\\s+\"[^\"]*\"\\s+virtual\\b"
-            + "|^\"ForkJoinPool-[^\"]*-worker[^\"]*\".*\\bcarrier\\b", Pattern.CASE_INSENSITIVE);
+    // Structural HotSpot virtual-thread and mounted-carrier markers (never match arbitrary thread/app names).
+    private static final Pattern COMPACT_VIRTUAL_HEADER = Pattern.compile(
+            "^#\\d+\\s+\"[^\"]*\"\\s+virtual\\b|^VirtualThread\\[#[^\\]]+\\]");
+    private static final Pattern VIRTUAL_HEADER_META = Pattern.compile(
+            "(?:^|\\s)virtual\\b|\\bmounted on\\b|\\(carrier\\)|\\bcarrier\\b",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern VIRTUAL_BODY_MARKER = Pattern.compile(
+            "^\\s+Carrying virtual thread\\b"
+            + "|^\\s+mounted on\\b"
+            + "|^\\s+at\\s+(?:java\\.base/)?(?:java\\.lang\\.VirtualThread|jdk\\.internal\\.vm\\.Continuation)\\.[a-zA-Z0-9_$<>]+\\(");
     private static final Pattern TID_PATTERN = Pattern.compile("\\btid=(0x[0-9a-fA-F]+)\\b");
     private static final Pattern NID_PATTERN = Pattern.compile("\\bnid=(0x[0-9a-fA-F]+|\\d+)\\b");
     private static final Pattern STATE_PATTERN = Pattern.compile("^\\s+java\\.lang\\.Thread\\.State:\\s+([A-Z_]+)");
@@ -150,8 +155,8 @@ public final class JstackParser {
                 }
 
                 if (line.indexOf('\0') >= 0) throw new IOException("Binary data in thread dump");
-                boolean virtualMarker = VIRTUAL.matcher(line).find();
-                virtualSeen |= virtualMarker;
+                boolean compactVirtual = COMPACT_VIRTUAL_HEADER.matcher(line).find();
+                boolean bodyVirtual = inThread && VIRTUAL_BODY_MARKER.matcher(line).find();
                 if (!seenThreadBody) {
                     String trimmedHeader = line.trim();
                     Matcher jm = JVM_INSTANCE_HEADER.matcher(trimmedHeader);
@@ -259,10 +264,11 @@ public final class JstackParser {
                 }
 
                 Matcher th = THREAD_HEADER.matcher(line);
-                boolean virtualHeader = virtualMarker && (line.startsWith("#") || line.startsWith("VirtualThread")
-                        || line.startsWith("\""));
-                if (virtualHeader || th.matches() && (line.contains("tid=") || line.contains("nid=")
-                        || line.contains("prio="))) {
+                boolean quotedHeader = th.matches() && (line.contains("tid=") || line.contains("nid=")
+                        || line.contains("prio=") || VIRTUAL_HEADER_META.matcher(th.group(2)).find());
+                boolean virtualHeader = compactVirtual
+                        || (quotedHeader && VIRTUAL_HEADER_META.matcher(th.group(2)).find());
+                if (virtualHeader || quotedHeader) {
                     seenThreadBody = true;
                     if (inThread) {
                         threads.add(new ParsedThread(
@@ -270,8 +276,9 @@ public final class JstackParser {
                                 curStartLine, curEndLine, curRawLines, curFrames,
                                 curLocked, curWaiting, curParking, curLockedOwnableSync));
                     }
-                    // A compact virtual header also terminates the previous platform stack.
-                    if (virtualMarker) {
+                    // A compact or metadata-tagged virtual/carrier header terminates the previous platform stack.
+                    if (virtualHeader) {
+                        virtualSeen = true;
                         inThread = false;
                         continue;
                     }
@@ -294,8 +301,9 @@ public final class JstackParser {
                     continue;
                 }
 
-                if (inThread && virtualMarker) {
+                if (bodyVirtual) {
                     // A mounted carrier's monitors cannot be attributed to a platform thread.
+                    virtualSeen = true;
                     inThread = false;
                     continue;
                 }
@@ -384,7 +392,7 @@ public final class JstackParser {
             Set<String> platformNames = new LinkedHashSet<>();
             threads.forEach(thread -> platformNames.add(thread.name()));
             deadlockSections.removeIf(section -> !platformNames.containsAll(section.involvedThreads())
-                    || section.rawLines().stream().anyMatch(VIRTUAL.asPredicate()));
+                    || section.rawLines().stream().anyMatch(VIRTUAL_BODY_MARKER.asPredicate()));
         }
         if (dumpTimestamp == null) {
             warnings.add(sourceFileId + ": missing dump timestamp header");

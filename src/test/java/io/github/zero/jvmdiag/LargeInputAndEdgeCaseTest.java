@@ -155,4 +155,15 @@ class LargeInputAndEdgeCaseTest {
     @Test void impossibleJstackBudgetIsAnArgumentError() {
         run(2, "jstack", "fixtures/bundle/threads.txt", "--max-bytes", "1");
     }
+
+    @Test void argumentAndInvalidPathErrorsDoNotLeakRawTokensOnStderr() {
+        // Cross-platform invalid path containing NUL byte and private markers must exit 2 without echoing raw input.
+        run(2, "jstack", "/srv/private-store/db-17/canaryValue\0bad.txt");
+        run(2, "gc", "/srv/private-store/db-17/canaryValue\0bad.log");
+        run(2, "bundle", "--histo", "/srv/private-store/db-17/canaryValue\0bad.txt");
+        // Unknown option and invalid numeric/layout option values must also stay sanitized on stderr.
+        run(2, "gc", "--secret-flag-canaryValue-192.0.2.44");
+        run(2, "jstack", "fixtures/bundle/threads.txt", "--max-bytes", "canaryValue-db-17");
+        run(2, "gc", "fixtures/bundle/incident.log", "--numeric-decorator-layout", "canaryValue-db-17");
+    }
 }

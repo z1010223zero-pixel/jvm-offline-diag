@@ -10,10 +10,16 @@ import java.nio.file.Path;
 import java.util.*;
 
 public final class GcAnalyzer {
-    public record Options(boolean redact, int maxBytes, int maxWindowMinutes, long maxFileBytes, int maxLines) {
+    public record Options(boolean redact, int maxBytes, int maxWindowMinutes, long maxFileBytes, int maxLines,
+                          GcLogParser.NumericDecoratorLayout numericDecoratorLayout) {
+        public Options(boolean redact, int maxBytes, int maxWindowMinutes, long maxFileBytes, int maxLines) {
+            this(redact, maxBytes, maxWindowMinutes, maxFileBytes, maxLines, GcLogParser.NumericDecoratorLayout.AUTO);
+        }
+
         public static Options defaults() {
             return new Options(true, GcBudgetPruner.DEFAULT_MAX_BYTES, 30,
-                    GcLogParser.DEFAULT_MAX_FILE_BYTES, GcLogParser.DEFAULT_MAX_LINES);
+                    GcLogParser.DEFAULT_MAX_FILE_BYTES, GcLogParser.DEFAULT_MAX_LINES,
+                    GcLogParser.NumericDecoratorLayout.AUTO);
         }
     }
 
@@ -33,7 +39,7 @@ public final class GcAnalyzer {
         try {
             for (Path file : files) {
                 logs.add(parser.parse(file, "g" + (logs.size() + 1), options.maxFileBytes(),
-                        options.maxLines(), options.redact()));
+                        options.maxLines(), options.redact(), options.numericDecoratorLayout()));
             }
             raw = new GcSeriesAnalyzer().analyze(logs, options);
         } catch (GcLogParser.InputLimitExceededException ex) {
