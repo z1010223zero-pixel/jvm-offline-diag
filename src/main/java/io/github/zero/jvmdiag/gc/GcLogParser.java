@@ -24,7 +24,7 @@ public final class GcLogParser {
     private static final Pattern SECONDS = Pattern.compile(NUMBER + "s");
     private static final Pattern MILLIS = Pattern.compile("\\d{1,16}ms");
     private static final Set<String> LEVELS = Set.of("info", "debug", "trace", "warning", "error");
-    private static final Pattern PID = Pattern.compile("\\d{1,10}");
+    private static final Pattern NUMERIC_DECORATOR = Pattern.compile("\\d{1,10}");
     private static final String SIZE = "(" + NUMBER + "[BKMGTP])";
     private static final Pattern HEAP = Pattern.compile("(?<!\\S)" + SIZE + "->" + SIZE + "\\(" + SIZE + "\\)");
     private static final Pattern MS = Pattern.compile("(?<!\\S)(" + NUMBER + ")ms(?=\\s|$)");
@@ -106,10 +106,12 @@ public final class GcLogParser {
         final List<String> warnings = new ArrayList<>();
         // Remark and Cleanup can be nested within a cycle with the very same GC id.
         final Map<Integer, Open> pauses = new LinkedHashMap<>(), cycles = new LinkedHashMap<>();
-        int line;
-        boolean unified, legacy, reversed, conflict, corrupt;
-        String version, pid, firstRaw, lastRaw;
-        Double firstWall, lastWall, firstUp, lastUp;
+        // Track numeric decorators per line to distinguish pid-only, pid+tid, and varying tid-only layouts.
+        final Set<String> singleNumericValues = new LinkedHashSet<>();
+        int line, numericArity;
+        boolean unified, legacy, reversed, conflict, corrupt, numericLayoutAmbiguous, singleNumericWarned;
+        String version, pairedPid, firstRaw, lastRaw;
+        Double firstWall, lastWall, firstUp, lastUp, minBootEpochMs, maxBootEpochMs;
         EvidenceItem banner;
 
         State(String id, boolean redact) {
@@ -138,6 +140,7 @@ public final class GcLogParser {
             int pos = 0;
             String tags = null, level = null, wallText = null, upText = null;
             Double wall = null, up = null;
+            List<String> numericTokens = null;
             while (d.region(pos, raw.length()).lookingAt()) {
                 pos = d.end();
                 String v = d.group(1).trim();
@@ -162,9 +165,9 @@ public final class GcLogParser {
                 } else if (SECONDS.matcher(v).matches()) {
                     up = Double.parseDouble(v.substring(0, v.length() - 1)) * 1000;
                     upText = v;
-                } else if (PID.matcher(v).matches()) {
-                    if (pid != null && !pid.equals(v)) conflict = true;
-                    pid = v;
+                } else if (NUMERIC_DECORATOR.matcher(v).matches()) {
+                    if (numericTokens == null) numericTokens = new ArrayList<>(2);
+                    numericTokens.add(v);
                 }
             }
             if (tags == null) {
@@ -177,6 +180,9 @@ public final class GcLogParser {
             }
             if ("warning".equals(level) || "error".equals(level)) warn("HotSpot GC " + level);
             unified = true;
+            if (numericTokens != null) {
+                recordNumericDecorators(numericTokens);
+            }
             if (wall != null) {
                 if (firstWall == null) firstWall = wall;
                 if (lastWall != null && wall < lastWall) reversed = true;
@@ -186,6 +192,11 @@ public final class GcLogParser {
                 if (firstUp == null) firstUp = up;
                 if (lastUp != null && up < lastUp) reversed = true;
                 lastUp = up;
+            }
+            if (wall != null && up != null) {
+                double bootEpoch = wall - up;
+                minBootEpochMs = minBootEpochMs == null ? bootEpoch : Math.min(minBootEpochMs, bootEpoch);
+                maxBootEpochMs = maxBootEpochMs == null ? bootEpoch : Math.max(maxBootEpochMs, bootEpoch);
             }
             Time t = new Time(wall, up, wallText != null ? wallText : upText);
             if (t.raw() != null) {
@@ -214,6 +225,35 @@ public final class GcLogParser {
                 return;
             }
             acceptEvent(Integer.parseInt(match.group(1)), match.group(2), tags, t, raw);
+        }
+
+        void recordNumericDecorators(List<String> tokens) {
+            int count = tokens.size();
+            if (numericArity == 0) {
+                numericArity = count;
+            } else if (numericArity != count) {
+                if (!numericLayoutAmbiguous) warn("Mixed numeric decorator layout; PID treated as unknown");
+                numericLayoutAmbiguous = true;
+                return;
+            }
+            if (count == 2) {
+                // HotSpot Unified Logging canonical order is always [pid][tid] when both are enabled.
+                String linePid = tokens.get(0);
+                if (pairedPid != null && !pairedPid.equals(linePid)) {
+                    conflict = true;
+                    warn("Conflicting PID in pid+tid decorators");
+                }
+                pairedPid = linePid;
+            } else if (count == 1) {
+                if (singleNumericValues.size() < 4) singleNumericValues.add(tokens.get(0));
+                if (singleNumericValues.size() > 1 && !singleNumericWarned) {
+                    singleNumericWarned = true;
+                    warn("Varying single numeric decorator (likely tid-only); PID treated as unknown");
+                }
+            } else {
+                if (!numericLayoutAmbiguous) warn("Unsupported numeric decorator count; PID treated as unknown");
+                numericLayoutAmbiguous = true;
+            }
         }
 
         void acceptEvent(int gc, String msg, String tags, Time t, String raw) {
@@ -300,9 +340,18 @@ public final class GcLogParser {
             String provenance = collectors.size() > 1 ? "CONFLICTING" : banner != null ? "EXPLICIT_INIT_BANNER"
                     : collector == null ? "MISSING" : "INFERRED_FROM_EVENTS";
             String format = legacy ? "LEGACY_NON_UNIFIED" : unified && !corrupt ? "UNIFIED_XLOG_GC" : "UNKNOWN";
-            var input = new InputFileMeta(id, hash, format, collector, provenance, firstRaw, lastRaw, pid, line, bytes);
+            String resolvedPid = null;
+            if (!numericLayoutAmbiguous && !conflict) {
+                if (numericArity == 2) {
+                    resolvedPid = pairedPid;
+                } else if (numericArity == 1 && singleNumericValues.size() == 1) {
+                    resolvedPid = singleNumericValues.iterator().next();
+                }
+            }
+            var input = new InputFileMeta(id, hash, format, collector, provenance, firstRaw, lastRaw, resolvedPid, line, bytes);
             return new ParsedGcLog(input, events, incomplete, warnings, new Time(firstWall, firstUp, firstRaw),
-                    new Time(lastWall, lastUp, lastRaw), reversed, conflict, version, banner);
+                    new Time(lastWall, lastUp, lastRaw), reversed, conflict, version, banner,
+                    minBootEpochMs, maxBootEpochMs);
         }
     }
 }

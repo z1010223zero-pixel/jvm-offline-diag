@@ -58,6 +58,8 @@ class GcComparabilityAndRefusalTest extends GcTestSupport {
         var ok = analyze(a, b);
         assertEquals("COMPARABLE", ok.comparability().status());
         assertEquals("INFERRED_UPTIME_CONTINUITY", ok.comparability().identityProvenance());
+        assertTrue(ok.comparability().checks().stream()
+                .anyMatch(c -> c.check().equals("PID_MATCH") && c.passed() && c.detail().contains("Inferred")));
         assertEquals(1, ok.signals().size());
         var one = a.replace("[info]", "[100][info]");
         var two = b.replace("[info]", "[100][info]");
@@ -116,6 +118,56 @@ class GcComparabilityAndRefusalTest extends GcTestSupport {
         refused(r, "INCOMPARABLE_LOGS");
         assertTrue(r.comparability().checks().stream().anyMatch(c -> !c.passed()
                 && c.detail().contains("Duplicate GC summary")));
+    }
+
+    @Test void rejectsPairedWallVsUptimeBootEpochDriftWithoutAndWithPidReuse() throws Exception {
+        // DOT-014 counterexample: boot epochs differ by 600s while both clocks appear monotonic within 30min.
+        String a = """
+                [2026-12-30T00:00:00.000+0000][0.001s][info][gc] Using G1
+                [2026-12-30T00:00:10.000+0000][10.000s][info][gc] GC(0) Pause Full (G1 Compaction Pause) 80M->20M(128M) 10ms
+                [2026-12-30T00:00:11.000+0000][11.000s][info][gc] GC(1) Pause Full (G1 Compaction Pause) 90M->30M(128M) 10ms
+                """;
+        String b = """
+                [2026-12-30T00:10:12.000+0000][12.000s][info][gc] GC(2) Pause Full (G1 Compaction Pause) 100M->40M(128M) 10ms
+                [2026-12-30T00:10:13.000+0000][13.000s][info][gc] GC(3) Pause Full (G1 Compaction Pause) 110M->50M(128M) 10ms
+                """;
+        var noPid = analyze(a, b);
+        refused(noPid, "INCOMPARABLE_LOGS");
+        assertEquals("INCOMPARABLE", noPid.comparability().status());
+        assertEquals("UNVERIFIED", noPid.comparability().identityProvenance());
+        assertTrue(noPid.signals().isEmpty());
+        assertTrue(noPid.confirmedFacts().isEmpty());
+        assertNull(noPid.summary().nonGcPauseTimeRatio());
+
+        // Same boot-epoch divergence with identical PID (PID reuse after restart) must also be rejected.
+        var pidReuse = analyze(a.replace("[info]", "[100][info]"), b.replace("[info]", "[100][info]"));
+        refused(pidReuse, "INCOMPARABLE_LOGS");
+        assertEquals("INCOMPARABLE", pidReuse.comparability().status());
+        assertTrue(pidReuse.signals().isEmpty());
+
+        // Positive control: consistent boot epoch (within 2000ms tolerance) passes comparability.
+        String bSameProcess = """
+                [2026-12-30T00:00:12.020+0000][12.000s][info][gc] GC(2) Pause Full (G1 Compaction Pause) 100M->40M(128M) 10ms
+                [2026-12-30T00:00:13.010+0000][13.000s][info][gc] GC(3) Pause Full (G1 Compaction Pause) 110M->50M(128M) 10ms
+                """;
+        var ok = analyze(a, bSameProcess);
+        assertEquals("COMPARABLE", ok.comparability().status());
+        assertEquals("INFERRED_UPTIME_CONTINUITY", ok.comparability().identityProvenance());
+        assertEquals(1, ok.signals().size());
+    }
+
+    @Test void rejectsSingleFileWallClockJumpConservatively() throws Exception {
+        String jumped = """
+                [2026-12-30T00:00:00.000+0000][0.001s][100][info][gc] Using G1
+                [2026-12-30T00:00:10.000+0000][10.000s][100][info][gc] GC(0) Pause Young (Normal) (G1 Evacuation Pause) 50M->10M(128M) 2ms
+                [2026-12-30T00:01:11.000+0000][11.000s][100][info][gc] GC(1) Pause Young (Normal) (G1 Evacuation Pause) 50M->10M(128M) 2ms
+                """;
+        var r = analyze(jumped);
+        refused(r, "INCOMPARABLE_LOGS");
+        assertEquals("INCOMPARABLE", r.comparability().status());
+        assertTrue(r.comparability().checks().stream()
+                .anyMatch(c -> c.check().equals("TIMESTAMP_OR_UPTIME_MONOTONIC") && !c.passed()
+                        && c.detail().contains("boot-epoch drift")));
     }
 
     @Test void rejectsOverlappingAndBackwardLinesWithinFile() throws Exception {
