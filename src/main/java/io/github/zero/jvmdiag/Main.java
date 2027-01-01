@@ -7,6 +7,7 @@ import io.github.zero.jvmdiag.jstack.JstackAnalyzer;
 import io.github.zero.jvmdiag.jstack.JstackParser;
 import io.github.zero.jvmdiag.gc.GcAnalyzer;
 import io.github.zero.jvmdiag.gc.GcBudgetPruner;
+import io.github.zero.jvmdiag.profile.ProfileAnalyzer;
 
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -30,6 +31,12 @@ public final class Main {
             + "[--max-bytes N] [--max-window-minutes M] [--max-file-bytes B] [--max-lines L] "
             + "[--redact | --no-redact]";
 
+    private static final String PROFILE_OPTIONS = " [--top N] [--max-bytes N] [--max-file-bytes B]"
+            + " [--max-lines L] [--redact | --no-redact]";
+    private static final String FLAME_USAGE = "Usage: jvm-diag flame <stacks.folded> "
+            + "--event cpu|wall|alloc|lock --unit UNIT" + PROFILE_OPTIONS;
+    private static final String HISTO_USAGE = "Usage: jvm-diag histo <histogram.txt>" + PROFILE_OPTIONS;
+
     public static void main(String[] args) {
         int rc = run(args, System.out, System.err);
         if (rc != 0) {
@@ -49,11 +56,18 @@ public final class Main {
         if ("--help".equals(args[0]) || "-h".equals(args[0])) {
             out.println(USAGE);
             out.println(GC_USAGE);
+            out.println(FLAME_USAGE);
+            out.println(HISTO_USAGE);
             return 0;
         }
         boolean gc = "gc".equals(args[0]);
-        if (args.length < 2 || (!gc && !"jstack".equals(args[0]))) {
-            err.println(gc ? GC_USAGE : USAGE);
+        boolean flame = "flame".equals(args[0]);
+        boolean profile = flame || "histo".equals(args[0]);
+        String usage = flame ? FLAME_USAGE : profile ? HISTO_USAGE : gc ? GC_USAGE : USAGE;
+        String event = null, unit = null;
+        int top = 10;
+        if (args.length < 2 || (!profile && !gc && !"jstack".equals(args[0]))) {
+            err.println(usage);
             return 2;
         }
 
@@ -69,13 +83,28 @@ public final class Main {
                 String arg = args[i];
                 switch (arg) {
                     case "--help", "-h" -> {
-                        out.println(gc ? GC_USAGE : USAGE);
+                        out.println(usage);
                         return 0;
                     }
                     case "--no-redact" -> redact = false;
                     case "--redact" -> redact = true;
                     case "--max-bytes" -> maxBytes = parsePositiveInt(arg, requireValue(args, ++i, arg));
-                    case "--max-window-minutes" -> maxWindowMinutes = parsePositiveInt(arg, requireValue(args, ++i, arg));
+                    case "--event" -> {
+                        if (!flame || event != null) throw new IllegalArgumentException(usage);
+                        event = requireValue(args, ++i, arg);
+                    }
+                    case "--unit" -> {
+                        if (!flame || unit != null) throw new IllegalArgumentException(usage);
+                        unit = requireValue(args, ++i, arg);
+                    }
+                    case "--top" -> {
+                        if (!profile) throw new IllegalArgumentException(usage);
+                        top = parsePositiveInt(arg, requireValue(args, ++i, arg));
+                    }
+                    case "--max-window-minutes" -> {
+                        if (profile) throw new IllegalArgumentException(usage);
+                        maxWindowMinutes = parsePositiveInt(arg, requireValue(args, ++i, arg));
+                    }
                     case "--max-file-bytes" -> maxFileBytes = parsePositiveLong(arg, requireValue(args, ++i, arg));
                     case "--max-lines" -> maxLines = parsePositiveInt(arg, requireValue(args, ++i, arg));
                     default -> {
@@ -92,6 +121,11 @@ public final class Main {
             return 2;
         }
 
+        if (profile && (files.size() != 1 || (flame && (event == null || unit == null
+                || !event.matches("cpu|wall|alloc|lock") || !unit.matches("[\\p{L}][\\p{L}0-9_./-]{0,31}"))))) {
+            err.println(usage);
+            return 2;
+        }
         if (files.isEmpty()) {
             err.println(gc ? GC_USAGE : "Error: at least one jstack dump file must be provided.");
             return 2;
@@ -99,16 +133,22 @@ public final class Main {
 
         ObjectMapper mapper = new ObjectMapper();
         try {
-            Object report = gc
-                    ? new GcAnalyzer(mapper).analyze(files,
-                            new GcAnalyzer.Options(redact, maxBytes, maxWindowMinutes, maxFileBytes, maxLines))
-                    : new JstackAnalyzer(mapper).analyze(files,
-                            new JstackAnalyzer.Options(redact, maxBytes, maxWindowMinutes, maxFileBytes, maxLines));
+            Object report;
+            if (profile) {
+                report = new ProfileAnalyzer(mapper).analyze(files.get(0), event, unit, top,
+                        redact, maxBytes, maxFileBytes, maxLines);
+            } else if (gc) {
+                report = new GcAnalyzer(mapper).analyze(files,
+                        new GcAnalyzer.Options(redact, maxBytes, maxWindowMinutes, maxFileBytes, maxLines));
+            } else {
+                report = new JstackAnalyzer(mapper).analyze(files,
+                        new JstackAnalyzer.Options(redact, maxBytes, maxWindowMinutes, maxFileBytes, maxLines));
+            }
             byte[] utf8 = mapper.writeValueAsString(report).getBytes(StandardCharsets.UTF_8);
             out.write(utf8);
             out.flush();
             return 0;
-        } catch (GcBudgetPruner.BudgetTooSmallException e) {
+        } catch (GcBudgetPruner.BudgetTooSmallException | ProfileAnalyzer.BudgetTooSmallException e) {
             err.println("Argument error: " + e.getMessage());
             return 2;
         } catch (Exception e) {

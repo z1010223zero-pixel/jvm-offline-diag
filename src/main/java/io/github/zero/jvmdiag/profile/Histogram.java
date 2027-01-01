@@ -1,0 +1,50 @@
+package io.github.zero.jvmdiag.profile;
+
+import io.github.zero.jvmdiag.redact.Redactor;
+import java.util.*;
+import java.util.regex.Pattern;
+import static io.github.zero.jvmdiag.profile.ProfileReport.*;
+
+final class Histogram {
+    private static final Pattern HEADER = Pattern.compile("num\\s+#instances\\s+#bytes\\s+class name(?:\\s+\\(module\\))?");
+    private static final Pattern ROW = Pattern.compile("(\\d+):\\s+(\\d+)\\s+(\\d+)\\s+(\\S+)(?:\\s+\\([^)]*\\))?");
+    private static final Pattern TOTAL = Pattern.compile("Total\\s+(\\d+)\\s+(\\d+)");
+    private final List<Row> rows = new ArrayList<>();
+    private long instances, bytes;
+    private int totalLine, rowCount;
+    private boolean matched, header;
+
+    void accept(String line, int number, int top, boolean redact, EvidenceIndex evidence) {
+        if (totalLine != 0) throw new IllegalArgumentException();
+        if (!header) {
+            if (!HEADER.matcher(line).matches()) throw new IllegalArgumentException();
+            header = true;
+            return;
+        }
+        if (rows.isEmpty() && line.matches("-+")) return;
+        var total = TOTAL.matcher(line);
+        if (total.matches()) {
+            totalLine = number;
+            long expectedInstances = Long.parseLong(total.group(1));
+            long expectedBytes = Long.parseLong(total.group(2));
+            matched = expectedInstances == instances && expectedBytes == bytes;
+            return;
+        }
+        var row = ROW.matcher(line);
+        if (!row.matches()) throw new IllegalArgumentException();
+        int rank = Integer.parseInt(row.group(1));
+        rowCount++;
+        if (rank != rowCount) throw new IllegalArgumentException();
+        long count = Long.parseLong(row.group(2));
+        long size = Long.parseLong(row.group(3));
+        instances = Math.addExact(instances, count);
+        bytes = Math.addExact(bytes, size);
+        if (rank <= top) rows.add(new Row(rank, count, size, Redactor.redact(row.group(4), redact),
+                evidence.range(number, number)));
+    }
+
+    Histo summarize(EvidenceIndex evidence) {
+        if (rows.isEmpty() || totalLine == 0) throw new IllegalArgumentException();
+        return new Histo(instances, bytes, matched, evidence.range(totalLine, totalLine), rows);
+    }
+}

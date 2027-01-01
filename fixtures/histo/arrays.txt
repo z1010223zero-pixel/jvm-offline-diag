@@ -1,0 +1,6 @@
+ num     #instances         #bytes  class name (module)
+-------------------------------------------------------
+   1:            10            240  [B (java.base@17)
+   2:             6            144  java.lang.String (java.base@17)
+   3:             2             64  [[Lapp.Widget;
+Total            18            448

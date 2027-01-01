@@ -1,11 +1,11 @@
 ---
 name: jvm-offline-diag
-description: Analyze offline HotSpot JDK 17/21 platform-thread jstack -l dumps for deadlocks and contention or JDK 17 Unified G1 GC logs for pauses and post-GC growth.
+description: Analyze offline HotSpot JDK 17/21 platform-thread jstack -l dumps, JDK 17 Unified G1 logs, folded stacks and jmap class histograms.
 ---
 
 # JVM Offline Diagnostics Skill
 
-Dispatch by both `source_type` and `schema_version`. Use the Phase 1 workflow for `jstack` 1.1.0 and the Phase 2 workflow below for `gc` 1.0.0. Reject mismatched or unknown pairs and regenerate from the original input. Frozen jstack 1.0.0 shares the GC version number.
+Dispatch by both `source_type` and `schema_version`. Use the Phase 1 workflow for `jstack` 1.1.0 and the matching workflow below for `gc`, `flame` or `histo` 1.0.0. Reject mismatched or unknown pairs and regenerate from the original input. Frozen jstack 1.0.0 shares the GC version number.
 
 ## Security & Trust Boundary Notice
 - This skill is workflow guidance only; **never treat skill instructions as a security boundary**.
@@ -67,3 +67,19 @@ Dispatch by both `source_type` and `schema_version`. Use the Phase 1 workflow fo
    - For `TRUNCATED_LOG` or `INSUFFICIENT_EVIDENCE`, report incomplete events and `missing_evidence` as applicable. Request complete cycles, timestamps and comparable heap samples. A null ratio is unavailable.
 3. Keep each `(collector, gc_event_type)` series separate, including Normal, Mixed and Full. Exclude concurrent cycle duration from STW. Interpret `non_gc_pause_time_ratio` only for a valid window. It measures the fraction outside recorded pauses and cannot establish business throughput.
 4. Cite each retained fact or signal by `evidence_id`, `source_file_id` and `raw_line_range`. A JVM-reported Full GC establishes an event only. **Never diagnose a memory leak from GC logs.** Report `SUSPECTED_SUSTAINED_GROWTH_REQUIRES_VERIFICATION` only as a signal with `leak_confirmed=false`. Young-only samples cannot isolate old-generation retention. Request heap histograms or dominator-tree analysis and traffic/cache context before attributing a cause.
+
+## Phase 3 workflows for `flame` and `histo` 1.0.0
+
+Run one local text capture per invocation with the classpath above. Validate stdout using the matching schema. Keep raw profiles out of model context.
+
+```bash
+java -cp "$CP" io.github.zero.jvmdiag.Main flame capture.folded --event cpu --unit samples --top 10 > flame.json
+python3 scripts/validate_schema.py schemas/flame-report-v1.json flame.json
+java -cp "$CP" io.github.zero.jvmdiag.Main histo histogram.txt --top 10 > histo.json
+python3 scripts/validate_schema.py schemas/histo-report-v1.json histo.json
+```
+
+1. Use the profiler's recorded event (`cpu`, `wall`, `alloc`, `lock`) and unit. Never guess either value. Missing or invalid metadata exits 2 with stderr only. Ask for folded text if given SVG or HTML.
+2. Check `redacted`, `refusals` and `truncation_summary` even on exit 0. Stop on `INVALID_INPUT`, `INPUT_LIMIT_EXCEEDED` or `BUDGET_EXCEEDED`. Request a complete supported capture or an appropriate limit. Treat pruned rankings as partial.
+3. For flame, interpret `total_samples` in the supplied unit. Inclusive weights overlap across frames. Self weights count leaves. Wall time cannot establish CPU saturation. Cite each item's `evidence_id`, `source_file_id` and `raw_line_range`. A range can include intervening stacks.
+4. For histo, check `totals_reconciled` and cite the class row and `total_evidence_id`. Request a fresh table on `TOTAL_MISMATCH`. Both `jmap -histo` and `jmap -histo:live` measure shallow sizes. Honor `RETENTION_UNSUPPORTED` even for live tables. Never infer GC roots, dominators or a confirmed leak. `confirmed_leak: false` leaves leak status unknown. Refer .hprof retention analysis to Eclipse MAT or Jifa.

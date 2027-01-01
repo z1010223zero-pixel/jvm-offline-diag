@@ -1,0 +1,3 @@
+num #instances #bytes class name
+1: two 48 app.Entry
+Total 2 48
