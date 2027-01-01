@@ -281,3 +281,14 @@ JDK21 冒烟门槛实质推进；全量真值和 live Skill 未通过，Phase 2/
 - **DOT-016 · P2 · OPEN：有限语义校验仍缺事实与证据绑定**。GcSemanticValidator:26–45,122–126仅检查存在且行范围合法的ID；BT03 Full事实若改引用同一报告中Mixed或启动横幅，仍可能通过，且不校验同gc_id。GcSemanticValidatorTest:30–51覆盖悬空/空引用而非合法错配。验收：未裁剪BT03正控；仅换到合法错误引用、错gc_id应拒绝，正确引用经裁剪仍通过。另:93–106 未裁剪COMPARABLE的空checks可allMatch通过，应强制完整唯一必要检查；保持显式BUDGET_EXCEEDED紧凑拒判的合法缺省。此为验证器边界，未发现真实生成器错误引用。
 
 Phase2 已合入原型，**独立验收未通过**；上述是静态证据及已有CI，不是本轮运行。旧#1–7仍CLOSED，DOT001–013限定VERIFIED；旧Agent回执保持AUTHOR-RUN / PARTIAL，当前制品真实会话、真实JDK17 GC及修复反例待验。不自动批准后续Phase3/发布。本轮仅维护独立审计文档，不创建Issue。
+
+
+## 审核记录 026 · 2027-01-01（UTC+8） — Phase2 GC 修复复验
+
+审核对象：main `19cf9cb994718e6c3baf0b90dd9f8ba6f6eec87b`，相对 Audit 025 向前2、落后0，15文件；独立模型 GPT-6.2 Astra Ultra。[CI 53072579037/JDK17 job164343280185](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53072579037/job/164343280185) 与 [JDK21 job164343279963](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53072579037/job/164343279963) 各109/109，零失败/错误/跳过；GcComparabilityAndRefusalTest16、GcLogParserTest4、GcFixtureBlindTest13、GcSemanticValidatorTest6。JDK17 schema校验18次（含旧参数对照、4组新冻结输入，不是18次独立采集）。JDK21平台线程包18374228576/15015B/SHA256 ac77eeb9667fbfbfa964613b61442c398143d615ac5ec41eb2f6728eabcae8ca（元数据/日志，未解包）。直接读取新增作者标记HotSpot17冻结夹具：PID-only 152行单值、PID+TID 152行恒定首列/3种次列、TID-only 152行3种数字、轮转18+9行恒定首列/各2种次列；使用成对时钟独立算得轮转boot epoch跨度1ms。仅核实冻结文本与源/CI，不声称独立现场采集。
+
+- **DOT-014 P1 VERIFIED（原明确矛盾拒判契约）**：GcLogParser:196–200记录配对wall-uptime范围；GcComparabilityChecker:46–59,68–98按2000ms容差跨输入及文件内拒判，不把冲突证明为物理不同JVM；GcComparabilityAndRefusalTest:72–121覆盖原600s无PID反例、重复PID、同boot正控与单文件wall跳变（无合并信号/事实）；真实风格JDK17冻结轮转正控及PID/时钟变异负控CI通过。仅uptime连续仍是推断，不等于身份认证；容差内/无配对时钟无法证明同一进程。
+- **DOT-015 P2 PARTIAL**：GcLogParser:230–255,343–351已修canonical双数字PID+TID、不同PID拒判与多值单数字unknown，四组冻结fixture通过。但单值数字仍直接认定PID。仓库自身TID-only冻结文本的L20–49与L50–109分别有2与4完整Young暂停，均只有同一数字；两段单独解析仍可把同一TID错误称PID，在checker:57–59,111–115标EXPLICIT_PID_MATCH。README:65–67已承认歧义，但输出仍过度确定。要求无外部可信布局时单字段一律unknown/明确推断，或引入显式布局参数；用上述同一冻结文本分片的负控检验不能认显式PID，同时保留双字段和声明PID的正控。静态推导，非实测错误报告。
+- **DOT-016 P2 PARTIAL**：GcSemanticValidator:110–155,158–178已添加事实type/marker/gc_id、series/signal type、八项唯一check及非空约束；未裁剪及裁剪BT03正控、合法Mixed/banner/错整数/错marker、empty/duplicate checks负控实际CI通过。仍有两项原契约边界：1）:110–122 `Number.intValue()` 截断/溢出可将2.5或4294967298当作2并通过BT03合法Full evidence；schema gc-report-v1.json:262–264的details只约束object。要求精确非负整型范围，加入分数/溢出负控。2）:162–178将任意INPUT_LIMIT_EXCEEDED作为空checks例外并允许COMPARABLE；对真实生成双输入limit报告（GcAnalyzer:39–51）的有限变异，将status/provenance改为COMPARABLE/EXPLICIT_PID_MATCH并移除INCOMPARABLE_LOGS，其他空证据、UNKNOWN collector/null ratio保留，按现逻辑可能通过。要求仅允许精确合法limit拒判形态，双输入比较中止必须不能COMPARABLE；保持单输入limit及budget紧凑拒判正控。均是验证器静态反例，不是已观测生成器错误。
+ 
+#1–7保持CLOSED，DOT001–014在限定范围VERIFIED，DOT015/016继续PARTIAL；当前真实Agent会话仍待，不批准整体Phase2或后续阶段。仅维护独立审计文档，未执行代码。
