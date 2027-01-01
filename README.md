@@ -23,7 +23,7 @@ Built for restricted/intranet environments where online JVM attach (`jcmd`/Artha
 ## Quick Start & Reproducible Verification
 
 ```bash
-# Run unit and offline blind tests for all four commands
+# Run unit and offline blind tests for all five commands
 mvn -B test
 
 # Run CLI on a real deadlock fixture
@@ -55,6 +55,25 @@ Both commands read one UTF-8 text file. Blank lines are ignored but count toward
 - [histo 1.0.0](schemas/histo-report-v1.json) takes a complete HotSpot `jmap -histo` or `jmap -histo:live` table with a header, consecutive ranks starting at 1 and a final `Total`. It preserves raw array descriptors and omits module suffixes. Totals sum all rows before ranking limits. A disagreement in either column yields `TOTAL_MISMATCH` and `totals_reconciled: false`. Verify the capture before using those sums. Every report includes `RETENTION_UNSUPPORTED` and `confirmed_leak: false`. Shallow bytes cannot establish GC roots, dominators or a leak. Use Eclipse MAT or Jifa for .hprof retention analysis.
 
 Exit 0 includes JSON refusals. Malformed, empty or overflowing input yields `INVALID_INPUT` with no partial ranking. Exceeding `--max-file-bytes` (50 MiB) or `--max-lines` (500,000) yields `INPUT_LIMIT_EXCEEDED`. The UTF-8 budget (`--max-bytes`, default 12,288) removes whole trailing entries and unused evidence. If no ranked prefix fits, `BUDGET_EXCEEDED` withholds the analysis. Exit 2 writes only to stderr for usage errors, including missing or invalid metadata and budgets too small for the refusal itself. File I/O errors exit 1.
+
+## Correlating offline artifacts
+
+Run this [synthetic incident](fixtures/bundle/README.md) with the Quick Start classpath.
+
+```bash
+java -cp "$CP" io.github.zero.jvmdiag.Main bundle --jstack fixtures/bundle/threads.txt \
+  --gc fixtures/bundle/incident.log --flame fixtures/bundle/profile.folded \
+  --flame-event cpu --flame-unit samples --histo fixtures/bundle/classes.txt > target/bundle.json
+python3 scripts/validate_schema.py schemas/bundle-report-v1.json target/bundle.json
+```
+
+Supply one or more files per selected flag. Preserve dump and GC rotation order. Each folded file and histogram gets its own report. Folded inputs must share one recorded event and unit. Missing input or invalid options exit 2. The standard `--redact` (default), `--no-redact`, `--max-file-bytes`, `--max-lines` and `--max-bytes` options apply. The 12,288-byte default covers the entire bundle. If it cannot fit, a compact refusal withholds reports and dependent links together. Increase the budget for large incidents.
+
+[Bundle 1.0.0](schemas/bundle-report-v1.json) embeds the original schemas in `reports[]`. Resolve each signal ID in the corresponding child evidence map. Leading metadata comments may supply `# jvm_instance_id=...`, `# host=...`, `# pid=...`, `# capture_session=...` and `# capture_timestamp=2026-01-01T10:00:00Z`, one per line. Use only recorded values. Bundle accepts these headers before profile data and counts them in hashes and line numbers. It also checks native dump clocks, GC wall times and GC PIDs. Uptime alone cannot establish capture time. Zone-less dumps use the shared offset for wall-clock comparison. Multiple offsets alongside a zone-less time block correlation.
+
+- Conflicting identities, incomparable child series or a span over 30 minutes suppress links with `CROSS_ARTIFACT_INCOMPARABLE`.
+- A missing JVM ID, host or time on any file limits links to `UNVERIFIED_CORRELATION`. Otherwise `CO_OBSERVED_ARTIFACTS` means the declarations agree. Neither establishes causality.
+- `SHARED_PROFILE_CLASS` identifies a matching Java leaf class and histogram row. `ARTIFACT_SET` links representative observations only. A single input type has no cross-artifact signal. Check all child refusals. Bundle facts stay empty and `leak_confirmed` stays false.
 
 ## Explicit Non-Goals
 

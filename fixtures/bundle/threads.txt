@@ -1,0 +1,17 @@
+# jvm_instance_id=synthetic-a
+# host=fixture-host
+# pid=777
+2026-01-01 10:00:00
+Full thread dump OpenJDK 64-Bit Server VM (17 mixed mode):
+
+"token=STACK_SECRET" #1 prio=5 tid=0x01 nid=0x10 waiting for monitor entry
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at app.Widget.run(Widget.java:12)
+        - waiting to lock <0x22> (a java.lang.Object)
+        - locked <0x11> (a java.lang.Object)
+
+"other" #2 prio=5 tid=0x02 nid=0x20 waiting for monitor entry
+   java.lang.Thread.State: BLOCKED (on object monitor)
+        at app.Widget.run(Widget.java:15)
+        - waiting to lock <0x11> (a java.lang.Object)
+        - locked <0x22> (a java.lang.Object)

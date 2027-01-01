@@ -1,0 +1,9 @@
+# jvm_instance_id=synthetic-a
+# host=fixture-host
+# pid=777
+# capture_timestamp=2026-01-01T10:00:01Z
+num #instances #bytes class name
+--------------------------------
+1: 12 192 app.Widget
+2: 1 16 token=HISTO_SECRET
+Total 13 208

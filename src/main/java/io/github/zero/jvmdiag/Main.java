@@ -8,6 +8,8 @@ import io.github.zero.jvmdiag.jstack.JstackParser;
 import io.github.zero.jvmdiag.gc.GcAnalyzer;
 import io.github.zero.jvmdiag.gc.GcBudgetPruner;
 import io.github.zero.jvmdiag.profile.ProfileAnalyzer;
+import io.github.zero.jvmdiag.bundle.BundleAnalyzer;
+import io.github.zero.jvmdiag.bundle.BundleBudgetPruner;
 
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -37,6 +39,10 @@ public final class Main {
             + "--event cpu|wall|alloc|lock --unit UNIT" + PROFILE_OPTIONS;
     private static final String HISTO_USAGE = "Usage: jvm-diag histo <histogram.txt>" + PROFILE_OPTIONS;
 
+    private static final String BUNDLE_USAGE = "Usage: jvm-diag bundle [--jstack FILE...] [--gc FILE...]"
+            + " [--flame FILE... --flame-event cpu|wall|alloc|lock --flame-unit UNIT] [--histo FILE...]"
+            + " [--max-bytes N] [--max-file-bytes B] [--max-lines L] [--redact | --no-redact]";
+
     public static void main(String[] args) {
         int rc = run(args, System.out, System.err);
         if (rc != 0) {
@@ -58,15 +64,18 @@ public final class Main {
             out.println(GC_USAGE);
             out.println(FLAME_USAGE);
             out.println(HISTO_USAGE);
+            out.println(BUNDLE_USAGE);
             return 0;
         }
+        boolean bundle = "bundle".equals(args[0]);
+        var groups = new java.util.LinkedHashMap<String, List<Path>>();
         boolean gc = "gc".equals(args[0]);
         boolean flame = "flame".equals(args[0]);
         boolean profile = flame || "histo".equals(args[0]);
-        String usage = flame ? FLAME_USAGE : profile ? HISTO_USAGE : gc ? GC_USAGE : USAGE;
+        String usage = bundle ? BUNDLE_USAGE : flame ? FLAME_USAGE : profile ? HISTO_USAGE : gc ? GC_USAGE : USAGE;
         String event = null, unit = null;
         int top = 10;
-        if (args.length < 2 || (!profile && !gc && !"jstack".equals(args[0]))) {
+        if (args.length < 2 || (!bundle && !profile && !gc && !"jstack".equals(args[0]))) {
             err.println(usage);
             return 2;
         }
@@ -89,12 +98,20 @@ public final class Main {
                     case "--no-redact" -> redact = false;
                     case "--redact" -> redact = true;
                     case "--max-bytes" -> maxBytes = parsePositiveInt(arg, requireValue(args, ++i, arg));
-                    case "--event" -> {
-                        if (!flame || event != null) throw new IllegalArgumentException(usage);
+                    case "--jstack", "--gc", "--flame", "--histo" -> {
+                        if (!bundle || i + 1 == args.length || args[i + 1].startsWith("-"))
+                            throw new IllegalArgumentException(usage);
+                        var group = groups.computeIfAbsent(arg.substring(2), key -> new ArrayList<>());
+                        while (i + 1 < args.length && !args[i + 1].startsWith("-")) group.add(Path.of(args[++i]));
+                    }
+                    case "--event", "--flame-event" -> {
+                        if (bundle != arg.equals("--flame-event")) throw new IllegalArgumentException(usage);
+                        if ((!flame && !bundle) || event != null) throw new IllegalArgumentException(usage);
                         event = requireValue(args, ++i, arg);
                     }
-                    case "--unit" -> {
-                        if (!flame || unit != null) throw new IllegalArgumentException(usage);
+                    case "--unit", "--flame-unit" -> {
+                        if (bundle != arg.equals("--flame-unit")) throw new IllegalArgumentException(usage);
+                        if ((!flame && !bundle) || unit != null) throw new IllegalArgumentException(usage);
                         unit = requireValue(args, ++i, arg);
                     }
                     case "--top" -> {
@@ -102,7 +119,7 @@ public final class Main {
                         top = parsePositiveInt(arg, requireValue(args, ++i, arg));
                     }
                     case "--max-window-minutes" -> {
-                        if (profile) throw new IllegalArgumentException(usage);
+                        if (profile || bundle) throw new IllegalArgumentException(usage);
                         maxWindowMinutes = parsePositiveInt(arg, requireValue(args, ++i, arg));
                     }
                     case "--max-file-bytes" -> maxFileBytes = parsePositiveLong(arg, requireValue(args, ++i, arg));
@@ -112,6 +129,7 @@ public final class Main {
                             err.println("Unknown option: " + arg);
                             return 2;
                         }
+                        if (bundle) throw new IllegalArgumentException(usage);
                         files.add(Path.of(arg));
                     }
                 }
@@ -121,12 +139,15 @@ public final class Main {
             return 2;
         }
 
-        if (profile && (files.size() != 1 || (flame && (event == null || unit == null
-                || !event.matches("cpu|wall|alloc|lock") || !unit.matches("[\\p{L}][\\p{L}0-9_./-]{0,31}"))))) {
+        boolean needsEvent = flame || groups.containsKey("flame");
+        if (profile && files.size() != 1 || bundle && groups.isEmpty()
+                || !needsEvent && (event != null || unit != null)
+                || needsEvent && (event == null || unit == null
+                || !event.matches("cpu|wall|alloc|lock") || !unit.matches("[\\p{L}][\\p{L}0-9_./-]{0,31}"))) {
             err.println(usage);
             return 2;
         }
-        if (files.isEmpty()) {
+        if (!bundle && files.isEmpty()) {
             err.println(gc ? GC_USAGE : "Error: at least one jstack dump file must be provided.");
             return 2;
         }
@@ -134,7 +155,9 @@ public final class Main {
         ObjectMapper mapper = new ObjectMapper();
         try {
             Object report;
-            if (profile) {
+            if (bundle) {
+                report = new BundleAnalyzer(mapper).analyze(groups, event, unit, redact, maxBytes, maxFileBytes, maxLines);
+            } else if (profile) {
                 report = new ProfileAnalyzer(mapper).analyze(files.get(0), event, unit, top,
                         redact, maxBytes, maxFileBytes, maxLines);
             } else if (gc) {
@@ -148,7 +171,7 @@ public final class Main {
             out.write(utf8);
             out.flush();
             return 0;
-        } catch (GcBudgetPruner.BudgetTooSmallException | ProfileAnalyzer.BudgetTooSmallException e) {
+        } catch (BundleBudgetPruner.BudgetTooSmallException | GcBudgetPruner.BudgetTooSmallException | ProfileAnalyzer.BudgetTooSmallException e) {
             err.println("Argument error: " + e.getMessage());
             return 2;
         } catch (Exception e) {

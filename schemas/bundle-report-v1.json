@@ -1,0 +1,249 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/z1010223zero-pixel/jvm-offline-diag/schemas/bundle-report-v1.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tool_version",
+    "source_type",
+    "redacted",
+    "budget_exceeded",
+    "leak_confirmed",
+    "comparability",
+    "confirmed_facts",
+    "signals",
+    "refusals",
+    "reports",
+    "truncation_summary"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "tool_version": {
+      "type": "string"
+    },
+    "source_type": {
+      "const": "bundle"
+    },
+    "redacted": {
+      "type": "boolean"
+    },
+    "budget_exceeded": {
+      "type": "boolean"
+    },
+    "leak_confirmed": {
+      "const": false
+    },
+    "comparability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "SINGLE_TYPE",
+            "COMPARABLE",
+            "UNVERIFIED",
+            "INCOMPARABLE"
+          ]
+        }
+      }
+    },
+    "confirmed_facts": {
+      "type": "array",
+      "maxItems": 0
+    },
+    "signals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "evidence_ids",
+          "basis"
+        ],
+        "properties": {
+          "code": {
+            "enum": [
+              "CO_OBSERVED_ARTIFACTS",
+              "UNVERIFIED_CORRELATION"
+            ]
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^ev-[dgfh][0-9]+-[a-z0-9-]+$"
+            },
+            "maxItems": 4,
+            "uniqueItems": true,
+            "minItems": 2
+          },
+          "basis": {
+            "enum": [
+              "SHARED_PROFILE_CLASS",
+              "ARTIFACT_SET"
+            ]
+          }
+        }
+      },
+      "maxItems": 1
+    },
+    "refusals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "evidence_ids"
+        ],
+        "properties": {
+          "code": {
+            "enum": [
+              "CROSS_ARTIFACT_INCOMPARABLE",
+              "BUDGET_EXCEEDED",
+              "INSUFFICIENT_EVIDENCE"
+            ]
+          },
+          "evidence_ids": {
+            "type": "array",
+            "maxItems": 0
+          }
+        }
+      },
+      "maxItems": 2
+    },
+    "reports": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "jstack-report-v1.1.json"
+          },
+          {
+            "$ref": "gc-report-v1.json"
+          },
+          {
+            "$ref": "flame-report-v1.json"
+          },
+          {
+            "$ref": "histo-report-v1.json"
+          }
+        ]
+      }
+    },
+    "truncation_summary": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_bytes",
+            "actual_bytes",
+            "pruned_sections"
+          ],
+          "properties": {
+            "max_bytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "actual_bytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "pruned_sections": {
+              "const": [
+                "reports",
+                "signals"
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "budget_exceeded": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reports": {
+            "type": "array",
+            "maxItems": 0
+          },
+          "signals": {
+            "type": "array",
+            "maxItems": 0
+          },
+          "truncation_summary": {
+            "type": "object"
+          },
+          "refusals": {
+            "contains": {
+              "properties": {
+                "code": {
+                  "const": "BUDGET_EXCEEDED"
+                }
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "reports": {
+            "minItems": 1
+          },
+          "truncation_summary": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "comparability": {
+            "properties": {
+              "status": {
+                "const": "INCOMPARABLE"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "signals": {
+            "type": "array",
+            "maxItems": 0
+          },
+          "refusals": {
+            "contains": {
+              "properties": {
+                "code": {
+                  "const": "CROSS_ARTIFACT_INCOMPARABLE"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+# jvm_instance_id=synthetic-a
+# host=fixture-host
+# pid=777
+[2026-01-01T10:00:00Z][0s][777][info][gc] Using G1
+[2026-01-01T10:00:01Z][1s][777][info][gc] GC(0) Pause Full (token=GC_SECRET) 90M->12M(128M) 3ms
