@@ -270,3 +270,14 @@ JDK21 冒烟门槛实质推进；全量真值和 live Skill 未通过，Phase 2/
 
 - **DOT-013 · P2 · VERIFIED（有限结构预检及结构化read路径）**：verify_agent_e2e_receipt.py:424–442将独立固定摘要选出的路径与结构化read事件的规范化全路径等值绑定；880–895补两输入错读M19，CI按预期拒绝。在此前独立制品/输入、成功调用顺序、有限因果与合法否定正控的基础上，原具体错配验收闭合。445–453 Bash分支仍为命令文本启发式匹配，不能证明任意shell精确读取同一文件（例如目录后缀歧义）。因此真实Compat终验优先采用结构化read并核对真实事件；若采用Bash，必须独立核对实际目标与完整读取回执，不单凭预检通过。明确不将其宣传为完整shell解析、防伪造证明或语义裁判，不再围绕任意shell边缘扩展本项。
 - #1–7 CLOSED、DOT001–013在各自限定范围VERIFIED。仍无当前制品真实Agent刷新回执，旧结果保持AUTHOR-RUN / PARTIAL；独立真实provider discovery、CLI与逐结论证据核验、Phase2及发布待验。仅维护独立审计文档。
+
+
+## 审核记录 025 · 2027-01-01 09:11（UTC+8）
+
+审核对象：[main@7a03452](https://github.com/z1010223zero-pixel/jvm-offline-diag/commit/7a03452670a70af4bd3d2510de07ea778685ea0e)，完整 SHA `7a03452670a70af4bd3d2510de07ea778685ea0e`；独立模型 GPT-6.2 Astra Ultra。相对上一轮 main 前进3、落后0，新增 Phase2 GC 模块，基础保护与审计链一致。[CI 53063798037/JDK17 164314861830](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53063798037/job/164314861830) 与 [JDK21 164314861729](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53063798037/job/164314861729) 各103/103、零失败/错误/跳过；JDK17 14份GC报告通过独立 Schema 校验（包括同样本不同参数的输出，非14独立采集）。JDK21 jstack 验证包18369683712/15019B/SHA256 ebeb75d9fee5abee26934e2862cc53c8699e47c194859e4a7ee6a1dd862a607b（元数据，未解包）。GC冻结样本真实两组为HotSpot21.0.2采集，其余合成或派生；固定夹具验收通过，真实JDK17 GC采集与独立外部Agent仍待验。
+
+- **DOT-014 · P1 · OPEN：跨文件身份与时钟一致性**。GcComparabilityChecker:29–49,58–68,82–94 目前分别判断wall/uptime单调，缺少两者成对矛盾检查。用无PID的两段合成G1日志，A的wall时分秒00:00:10/11、uptime10/11s，B的wall00:10:12/13、uptime12/13s，四个独立且不重叠Full暂停的post-GC heap依次20/30/40/50 MiB，capacity128 MiB，明显启动时刻相差600s但均落在30分钟阈值内。按源码可能COMPARABLE，GcSeriesAnalyzer:26–44,61–69与GcTrendAnalyzer:8–38可拼接增长信号。验收：成对时钟差超文档容差须拒绝（含PID复用），无跨文件增长；真实同进程轮转正控通过，uptime-only只能标推断、非确定身份。时钟跳变保守拒判并说明，不把时钟失配等同于独立物理进程证明。静态推演，未运行反例。
+- **DOT-015 · P2 · OPEN：数字装饰字段归属**。GcLogParser:137–168将每个纯数字装饰字段当PID，常见pid+tid布局中PID恒定而TID变化会制造冲突；tid-only可能错标PID。GcComparabilityChecker:30,47–49,67–68甚至单文件会拒判。GcLogParserTest:10–28仅覆盖单数字PID布局。验收：真实HotSpot17的PID-only、PID+TID（线程变化）、TID-only三种对照，显式支持布局或保守声明身份未知/不支持，不静默把TID当PID；固定单文件及轮转正负控。静态推演，尚未原生运行。
+- **DOT-016 · P2 · OPEN：有限语义校验仍缺事实与证据绑定**。GcSemanticValidator:26–45,122–126仅检查存在且行范围合法的ID；BT03 Full事实若改引用同一报告中Mixed或启动横幅，仍可能通过，且不校验同gc_id。GcSemanticValidatorTest:30–51覆盖悬空/空引用而非合法错配。验收：未裁剪BT03正控；仅换到合法错误引用、错gc_id应拒绝，正确引用经裁剪仍通过。另:93–106 未裁剪COMPARABLE的空checks可allMatch通过，应强制完整唯一必要检查；保持显式BUDGET_EXCEEDED紧凑拒判的合法缺省。此为验证器边界，未发现真实生成器错误引用。
+
+Phase2 已合入原型，**独立验收未通过**；上述是静态证据及已有CI，不是本轮运行。旧#1–7仍CLOSED，DOT001–013限定VERIFIED；旧Agent回执保持AUTHOR-RUN / PARTIAL，当前制品真实会话、真实JDK17 GC及修复反例待验。不自动批准后续Phase3/发布。本轮仅维护独立审计文档，不创建Issue。
