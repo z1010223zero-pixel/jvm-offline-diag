@@ -95,3 +95,21 @@ All fixture sets were generated from **real HotSpot OpenJDK 17.0.21.1 processes*
 | **BT-04** | Dumps from two separate JVM processes (`jvm_a_dump1.txt`, `jvm_b_dump1.txt`) | `BlindTestSuiteTest` PASS; emits `INCOMPARABLE_DUMPS` refusal (`RESIDENT_THREAD_CONTINUITY` failed, `identity_provenance=UNVERIFIED`), zero cross-dump signals; `bt04.json` (2493B) passes `jstack-report-v1.1.json`; pinned TDA 3.2 returned empty `[]` with no cross-JVM refusal. | Real Coding Agent E2E run not yet executed. | `READY_FOR_REVIEW` |
 | **BT-05** | Real HotSpot JDK 17 `ReentrantLock` (`jstack -l`) deadlock (`juc-billing-1` <-> `juc-billing-2`) | `LockAnalyzerTest.realJdk17ReentrantLockDeadlockWithAndWithoutFooter` PASS (both footer `JVM_REPORTED_DEADLOCK` and stripped-footer `VERIFIED_LOCK_CYCLE` `ownable_synchronizer`); `bt05.json` (5813B) passes `jstack-report-v1.1.json` in CI. | Real JDK 21 & Coding Agent E2E not yet executed. | `VERIFIED` (Audit 006 @ `4bac316`) |
 | **BT-06** | Real HotSpot JDK 17 dual independent monitor deadlock (`cycle1-alpha`/`cycle1-beta` + `cycle2-gamma`/`cycle2-delta`, `Found 2 deadlocks.`) | `LockAnalyzerTest.realJdk17DualDeadlockPreservesBothFooterCyclesAndExactLineRanges` PASS (2 distinct `JVM_REPORTED_DEADLOCK` facts with exact pinned line ranges `[165, 188]` & `[190, 215]`); `bt06.json` (8939B) passes `jstack-report-v1.1.json` in CI. | Real JDK 21 & Coding Agent E2E not yet executed. | `VERIFIED` (Audit 006 @ `4bac316`) |
+
+## 4. Phase 2 Unified G1 review candidates
+
+Core baseline `169e3e6`. Run `mvn -B -Dtest=GcFixtureBlindTest test` and the GC schema step in `.github/workflows/ci.yml`. See [fixture provenance](../fixtures/gc/README.md). The captures use HotSpot 21.0.2. A real JDK 17 GC capture and independent review remain outstanding.
+
+| ID | Local check | Scope | Status |
+| --- | --- | --- | --- |
+| GC-BT-01 | Separate concurrent time from STW | Frozen healthy workload | `READY_FOR_REVIEW` |
+| GC-BT-02 | Pin first, middle and last Full samples with `leak_confirmed=false` | Deliberate retention only | `READY_FOR_REVIEW` |
+| GC-BT-03 | Full evidence lines 4–5, separate Normal and Mixed | Synthetic pauses | `READY_FOR_REVIEW` |
+| GC-NEG-01 | Unsupported collector | Parallel banner | `READY_FOR_REVIEW` |
+| GC-NEG-02 | Mixed collectors | Conflicting banners | `READY_FOR_REVIEW` |
+| GC-NEG-03 | Unsupported format | Legacy syntax | `READY_FOR_REVIEW` |
+| GC-NEG-04 | Incomplete cycle | Truncated capture | `READY_FOR_REVIEW` |
+| GC-NEG-05 | Null ratio | Missing clocks and banner | `READY_FOR_REVIEW` |
+| GC-NEG-06 | Reject cross-file growth | PID mismatch | `READY_FOR_REVIEW` |
+| GC-NEG-07 | Default and explicit redaction vs unredacted control | Four synthetic markers | `READY_FOR_REVIEW` |
+| GC-NEG-08 | Exact compact byte count and input refusal | 900-byte output and 100-byte input limits | `READY_FOR_REVIEW` |

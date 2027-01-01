@@ -1,0 +1,2 @@
+[0s][info][gc] Using G1
+[1s][info][gc] GC(0) Pause Full (token=FAKE_GC_TOKEN https://gc-secret.invalid 192.0.2.41 /home/gc-private/key) 90M->12M(128M) 3ms

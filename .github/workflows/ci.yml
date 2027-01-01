@@ -50,6 +50,26 @@ jobs:
           python3 scripts/verify_jdk21_live.py --fixtures-dir fixtures/jstack --out-dir /tmp/diag-out --expected-major 17
           python3 scripts/verify_agent_e2e_receipt.py --self-test --schema schemas/jstack-report-v1.1.json --fixtures-dir fixtures/jstack --skill-file skill/SKILL.md --cli-out-dir /tmp/diag-out
 
+      - name: Validate GC-BT-01..03 and GC-NEG-01..08 against GC schema v1.0.0
+        shell: bash
+        run: |
+          CP="target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)"
+          mkdir -p /tmp/diag-out-gc
+          run_gc() {
+            local report="$1"
+            shift
+            java -cp "$CP" io.github.zero.jvmdiag.Main gc "$@" > "/tmp/diag-out-gc/$report.json"
+          }
+          # Pass both PID-mismatch files together in filename order.
+          for scenario in fixtures/gc/gc_*; do
+            run_gc "${scenario##*/}" "$scenario"/*.log
+          done
+          run_gc gc_neg07_redacted fixtures/gc/gc_neg07_redaction/gc.log --redact
+          run_gc gc_neg07_control fixtures/gc/gc_neg07_redaction/gc.log --no-redact
+          run_gc gc_neg08_budget fixtures/gc/gc_bt01_healthy_g1/gc.log --max-bytes 900
+          run_gc gc_neg08_input_limit fixtures/gc/gc_bt01_healthy_g1/gc.log --max-file-bytes 100
+          python3 scripts/validate_schema.py schemas/gc-report-v1.json /tmp/diag-out-gc/*.json
+
       - name: Run pinned TDA 3.2 baseline comparison on BT-01..BT-04
         run: |
           CP="target/classes:$(mvn -q dependency:build-classpath -Dmdep.outputFile=/dev/stdout)"

@@ -1,0 +1,3 @@
+[3s][202][info][gc] Using G1
+[4s][202][info][gc] GC(2) Pause Young (Mixed) 80M->30M(128M) 2ms
+[5s][202][info][gc] GC(3) Pause Young (Mixed) 80M->40M(128M) 2ms

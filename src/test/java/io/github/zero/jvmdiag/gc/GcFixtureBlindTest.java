@@ -1,0 +1,173 @@
+package io.github.zero.jvmdiag.gc;
+
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import io.github.zero.jvmdiag.Main;
+import io.github.zero.jvmdiag.fixtures.GcFixtureGenerator;
+import io.github.zero.jvmdiag.model.GcReport;
+import io.github.zero.jvmdiag.validate.GcSemanticValidator;
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+import static org.junit.jupiter.api.Assertions.*;
+
+class GcFixtureBlindTest extends GcTestSupport {
+    private static final Path ROOT = Path.of("fixtures/gc");
+    private static final String HEALTHY = "gc_bt01_healthy_g1";
+
+    private record Output(GcReport report, String json) {}
+
+    private Output cli(String scenario, String... flags) throws Exception {
+        var args = new ArrayList<>(List.of("gc"));
+        try (var files = Files.list(ROOT.resolve(scenario))) {
+            files.filter(p -> p.toString().endsWith(".log")).sorted().map(Path::toString).forEach(args::add);
+        }
+        args.addAll(List.of(flags));
+        var out = new ByteArrayOutputStream();
+        var err = new ByteArrayOutputStream();
+        assertEquals(0, Main.run(args.toArray(String[]::new), new PrintStream(out), new PrintStream(err)),
+                () -> err.toString(UTF_8));
+        assertEquals(0, err.size());
+        // overall_stw is a computed, serialization-only property. CI checks the full wire schema.
+        var r = mapper.readerFor(GcReport.class).without(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).<GcReport>readValue(out.toByteArray());
+        assertEquals("gc", r.sourceType());
+        assertEquals("1.0.0", r.schemaVersion());
+        int index = args.indexOf("--max-bytes");
+        int cap = index < 0 ? 12_288 : Integer.parseInt(args.get(index + 1));
+        assertTrue(out.size() <= cap);
+        if (r.truncationSummary() != null) assertEquals(out.size(), r.truncationSummary().actualBytes());
+        assertEquals(List.of(), new GcSemanticValidator(mapper).validate(r, cap));
+        return new Output(r, out.toString(UTF_8));
+    }
+
+    private Map<String, GcReport.Series> series(GcReport r) {
+        return r.summary().series().stream().collect(Collectors.toMap(GcReport.Series::gcEventType, s -> s));
+    }
+
+    @Test void bt01ConcurrentTimeIsExcluded() throws Exception {
+        var r = cli(HEALTHY).report();
+        assertEquals("G1_ONLY", r.comparability().collectorStatus());
+        assertTrue(r.refusals().isEmpty() && r.confirmedFacts().isEmpty() && r.signals().isEmpty());
+        var groups = series(r);
+        assertEquals(6, groups.get("G1_YOUNG_NORMAL").eventCount());
+        var concurrent = groups.get("G1_CONCURRENT_MARK_CYCLE");
+        assertEquals(1, concurrent.eventCount());
+        assertFalse(concurrent.isStwPause());
+        assertNull(concurrent.pauseMsTotal());
+        assertEquals("VALID", r.summary().windowStatus());
+        assertEquals(7.066, r.summary().stwPauseTotalMs(), 1e-9);
+        assertEquals(1 - 7.066 / 44, r.summary().nonGcPauseTimeRatio(), 1e-9);
+    }
+
+    @Test void bt02RetentionIsOnlyASignal() throws Exception {
+        var r = cli("gc_bt02_growth_g1").report();
+        assertTrue(r.refusals().isEmpty());
+        assertEquals(5, r.confirmedFacts().size());
+        assertTrue(r.confirmedFacts().stream().allMatch(f -> f.code().equals("JVM_REPORTED_FULL_GC")));
+        assertEquals(1, r.signals().size());
+        var growth = r.signals().get(0);
+        assertEquals("SUSPECTED_SUSTAINED_GROWTH_REQUIRES_VERIFICATION", growth.code());
+        assertEquals(false, growth.details().get("leak_confirmed"));
+        assertEquals("G1_FULL", growth.details().get("gc_event_type"));
+        assertEquals(28.0, growth.details().get("delta_mb"));
+        assertEquals(List.of("ev-g1-38", "ev-g1-76", "ev-g1-114"), growth.evidenceIds());
+        assertEquals(List.of(0, 2, 4), growth.evidenceIds().stream().map(id -> r.evidence().get(id).gcId()).toList());
+    }
+
+    @Test void bt03FullIsSeparateFromMixedAndNormal() throws Exception {
+        var r = cli("gc_bt03_full_gc_g1").report();
+        refused(r, "INSUFFICIENT_EVIDENCE");
+        var groups = series(r);
+        assertEquals(3, groups.size());
+        assertEquals(2.0, groups.get("G1_YOUNG_NORMAL").pauseMsTotal());
+        assertEquals(3.0, groups.get("G1_YOUNG_MIXED").pauseMsTotal());
+        assertEquals(5.0, groups.get("G1_FULL").pauseMsTotal());
+        assertEquals(1, r.confirmedFacts().size());
+        var fact = r.confirmedFacts().get(0);
+        assertEquals("JVM_REPORTED_FULL_GC", fact.code());
+        assertEquals(List.of("ev-g1-5"), fact.evidenceIds());
+        assertEquals(List.of(4, 5), r.evidence().get("ev-g1-5").rawLineRange());
+    }
+
+    @Test void neg01Parallel() throws Exception {
+        refused(cli("gc_neg01_parallel").report(), "UNSUPPORTED_COLLECTOR");
+    }
+
+    @Test void neg02MixedCollectors() throws Exception {
+        var r = cli("gc_neg02_mixed").report();
+        refused(r, "MIXED_COLLECTORS");
+        assertEquals("MIXED_COLLECTORS", r.comparability().collectorStatus());
+    }
+
+    @Test void neg03Legacy() throws Exception {
+        var r = cli("gc_neg03_legacy_jdk8").report();
+        refused(r, "UNSUPPORTED_LOG_FORMAT");
+        assertEquals("LEGACY_NON_UNIFIED", r.inputs().get(0).detectedLogFormat());
+    }
+
+    @Test void neg04UnclosedCycle() throws Exception {
+        var r = cli("gc_neg04_truncated").report();
+        refused(r, "TRUNCATED_LOG");
+        assertEquals(1, r.summary().incompleteEvents());
+    }
+
+    @Test void neg05MissingMetadata() throws Exception {
+        var r = cli("gc_neg05_missing_meta").report();
+        refused(r, "INSUFFICIENT_EVIDENCE");
+        assertEquals("MISSING_TIMESTAMPS", r.summary().windowStatus());
+        assertNull(r.summary().nonGcPauseTimeRatio());
+    }
+
+    @Test void neg06DifferentPids() throws Exception {
+        var r = cli("gc_neg06_incomparable").report();
+        refused(r, "INCOMPARABLE_LOGS");
+        assertEquals(2, r.inputs().size());
+        assertEquals("INCOMPARABLE", r.comparability().status());
+        assertTrue(r.comparability().checks().stream().anyMatch(c -> c.check().equals("PID_MATCH") && !c.passed()));
+    }
+
+    @Test void neg07RedactionArrivalControl() throws Exception {
+        String name = "gc_neg07_redaction";
+        var raw = cli(name, "--no-redact");
+        var safe = cli(name, "--redact");
+        assertFalse(raw.report().redacted());
+        assertTrue(safe.report().redacted());
+        assertEquals(safe.json(), cli(name).json());
+        for (String marker : List.of("FAKE_GC_TOKEN", "gc-secret.invalid", "192.0.2.41", "gc-private")) {
+            assertTrue(raw.json().contains(marker), marker);
+            assertFalse(safe.json().contains(marker), marker);
+        }
+        assertTrue(safe.json().contains("90M->12M(128M) 3ms"));
+    }
+
+    @Test void neg08ResourceLimits() throws Exception {
+        var budget = cli(HEALTHY, "--max-bytes", "900").report();
+        refused(budget, "BUDGET_EXCEEDED");
+        assertNotNull(budget.truncationSummary());
+        assertTrue(budget.budgetExceeded());
+        var limit = cli(HEALTHY, "--max-file-bytes", "100").report();
+        refused(limit, "INPUT_LIMIT_EXCEEDED");
+        assertTrue(limit.evidence().isEmpty());
+    }
+
+    @Test void syntheticPackIsReproducible() throws Exception {
+        GcFixtureGenerator.generate(ROOT.resolve(HEALTHY + "/gc.log"), dir);
+        try (var files = Files.walk(dir)) {
+            var logs = files.filter(Files::isRegularFile).toList();
+            assertEquals(9, logs.size());
+            for (Path file : logs) {
+                String frozen = Files.readString(ROOT.resolve(dir.relativize(file))).replace("\r\n", "\n");
+                assertEquals(frozen, Files.readString(file), file.toString());
+            }
+        }
+    }
+}

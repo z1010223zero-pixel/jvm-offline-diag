@@ -1,0 +1,784 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/z1010223zero-pixel/jvm-offline-diag/schemas/gc-report-v1.json",
+  "title": "JVM Offline Diag - GC Report v1.0 (HotSpot JDK 17 Unified G1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tool_version",
+    "source_type",
+    "redacted",
+    "budget_exceeded",
+    "inputs",
+    "comparability",
+    "confirmed_facts",
+    "signals",
+    "refusals",
+    "summary",
+    "evidence",
+    "parse_warnings",
+    "truncation_summary"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "tool_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_type": {
+      "const": "gc"
+    },
+    "redacted": {
+      "type": "boolean"
+    },
+    "budget_exceeded": {
+      "type": "boolean"
+    },
+    "truncation_summary": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "max_bytes",
+        "actual_bytes",
+        "pruned_sections"
+      ],
+      "properties": {
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "actual_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pruned_sections": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_file_id",
+          "file_hash_sha256",
+          "detected_log_format",
+          "detected_collector",
+          "collector_provenance",
+          "first_timestamp",
+          "last_timestamp",
+          "line_count",
+          "byte_size"
+        ],
+        "properties": {
+          "source_file_id": {
+            "type": "string",
+            "pattern": "^g[0-9]+$"
+          },
+          "file_hash_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "detected_log_format": {
+            "type": "string",
+            "enum": [
+              "UNIFIED_XLOG_GC",
+              "LEGACY_NON_UNIFIED",
+              "UNKNOWN"
+            ]
+          },
+          "detected_collector": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "G1",
+              "PARALLEL",
+              "SERIAL",
+              "ZGC",
+              "SHENANDOAH",
+              "CMS",
+              "MIXED",
+              null
+            ]
+          },
+          "collector_provenance": {
+            "type": "string",
+            "enum": [
+              "EXPLICIT_INIT_BANNER",
+              "INFERRED_FROM_EVENTS",
+              "CONFLICTING",
+              "MISSING"
+            ]
+          },
+          "first_timestamp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_timestamp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "line_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "byte_size": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "comparability": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "collector_status",
+        "identity_provenance",
+        "checks",
+        "reason"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "SINGLE_FILE",
+            "COMPARABLE",
+            "INCOMPARABLE"
+          ]
+        },
+        "collector_status": {
+          "type": "string",
+          "enum": [
+            "G1_ONLY",
+            "NON_G1",
+            "MIXED_COLLECTORS",
+            "UNKNOWN"
+          ]
+        },
+        "identity_provenance": {
+          "type": "string",
+          "enum": [
+            "SINGLE_FILE",
+            "EXPLICIT_PID_MATCH",
+            "INFERRED_UPTIME_CONTINUITY",
+            "UNVERIFIED"
+          ]
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "check",
+              "passed",
+              "detail"
+            ],
+            "properties": {
+              "check": {
+                "type": "string",
+                "enum": [
+                  "UNIQUE_INDEPENDENT_FILES",
+                  "UNIFIED_LOG_FORMAT",
+                  "SINGLE_G1_COLLECTOR",
+                  "PID_MATCH",
+                  "TIMESTAMP_OR_UPTIME_MONOTONIC",
+                  "NO_OVERLAPPING_STW_EVENTS",
+                  "TIME_WINDOW_WITHIN_LIMIT",
+                  "COMPLETE_GC_CYCLES"
+                ]
+              },
+              "passed": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "confirmed_facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "summary",
+          "details",
+          "evidence_ids"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "JVM_REPORTED_FULL_GC",
+              "JVM_REPORTED_TO_SPACE_EXHAUSTED",
+              "JVM_REPORTED_EVACUATION_FAILURE"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "details": {
+            "type": "object"
+          },
+          "evidence_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "pattern": "^ev-[a-z0-9-]+$"
+            }
+          }
+        }
+      }
+    },
+    "signals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "summary",
+          "details",
+          "evidence_ids"
+        ],
+        "properties": {
+          "code": {
+            "const": "SUSPECTED_SUSTAINED_GROWTH_REQUIRES_VERIFICATION"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "details": {
+            "type": "object",
+            "required": [
+              "collector",
+              "gc_event_type",
+              "sample_count",
+              "first_heap_after_mb",
+              "last_heap_after_mb",
+              "delta_mb",
+              "delta_pct",
+              "monotonic_step_ratio",
+              "baseline_series_limited",
+              "requires_verification",
+              "leak_confirmed"
+            ],
+            "properties": {
+              "collector": {
+                "const": "G1"
+              },
+              "gc_event_type": {
+                "enum": [
+                  "G1_FULL",
+                  "G1_YOUNG_NORMAL",
+                  "G1_YOUNG_MIXED"
+                ]
+              },
+              "sample_count": {
+                "type": "integer",
+                "minimum": 4
+              },
+              "first_heap_after_mb": {
+                "type": "number",
+                "minimum": 0
+              },
+              "last_heap_after_mb": {
+                "type": "number",
+                "minimum": 0
+              },
+              "delta_mb": {
+                "type": "number",
+                "minimum": 0
+              },
+              "delta_pct": {
+                "type": "number",
+                "minimum": 0
+              },
+              "monotonic_step_ratio": {
+                "type": "number",
+                "minimum": 0.75,
+                "maximum": 1
+              },
+              "baseline_series_limited": {
+                "type": "boolean"
+              },
+              "requires_verification": {
+                "const": [
+                  "heap_histogram_or_hprof_dominator_tree",
+                  "traffic_and_cache_sizing_context"
+                ]
+              },
+              "leak_confirmed": {
+                "const": false
+              }
+            },
+            "additionalProperties": false
+          },
+          "evidence_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "pattern": "^ev-[a-z0-9-]+$"
+            }
+          }
+        }
+      }
+    },
+    "refusals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "reason",
+          "missing_evidence",
+          "evidence_ids"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "UNSUPPORTED_COLLECTOR",
+              "MIXED_COLLECTORS",
+              "UNSUPPORTED_LOG_FORMAT",
+              "INCOMPARABLE_LOGS",
+              "TRUNCATED_LOG",
+              "INSUFFICIENT_EVIDENCE",
+              "INPUT_LIMIT_EXCEEDED",
+              "BUDGET_EXCEEDED"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "missing_evidence": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^ev-[a-z0-9-]+$"
+            }
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "total_events_parsed",
+        "complete_events",
+        "incomplete_events",
+        "observation_window_ms",
+        "window_source",
+        "window_status",
+        "stw_pause_total_ms",
+        "non_gc_pause_time_ratio",
+        "series",
+        "gc_causes_top",
+        "overall_stw"
+      ],
+      "properties": {
+        "total_events_parsed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "complete_events": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "incomplete_events": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "observation_window_ms": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "window_source": {
+          "type": "string",
+          "enum": [
+            "WALL_CLOCK",
+            "UPTIME",
+            "NONE"
+          ]
+        },
+        "window_status": {
+          "type": "string",
+          "enum": [
+            "VALID",
+            "INSUFFICIENT_WINDOW",
+            "MISSING_TIMESTAMPS",
+            "INVALID_WINDOW_OVERFLOW",
+            "INCOMPARABLE"
+          ]
+        },
+        "stw_pause_total_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "non_gc_pause_time_ratio": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0.0,
+          "maximum": 1.0
+        },
+        "series": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "collector",
+              "gc_event_type",
+              "is_stw_pause",
+              "event_count",
+              "pause_ms_min",
+              "pause_ms_p50",
+              "pause_ms_p95",
+              "pause_ms_max",
+              "pause_ms_total",
+              "heap_after_mb_first",
+              "heap_after_mb_last",
+              "heap_after_mb_max",
+              "heap_capacity_mb_max",
+              "sample_evidence_ids",
+              "observation_window_ms",
+              "pause_share_of_window"
+            ],
+            "properties": {
+              "collector": {
+                "const": "G1"
+              },
+              "gc_event_type": {
+                "type": "string",
+                "enum": [
+                  "G1_YOUNG_NORMAL",
+                  "G1_YOUNG_CONCURRENT_START",
+                  "G1_YOUNG_PREPARE_MIXED",
+                  "G1_YOUNG_MIXED",
+                  "G1_REMARK",
+                  "G1_CLEANUP",
+                  "G1_FULL",
+                  "G1_CONCURRENT_MARK_CYCLE",
+                  "G1_OTHER"
+                ]
+              },
+              "is_stw_pause": {
+                "type": "boolean"
+              },
+              "event_count": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "pause_ms_min": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "pause_ms_p50": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "pause_ms_p95": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "pause_ms_max": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "pause_ms_total": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "heap_after_mb_first": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "heap_after_mb_last": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "heap_after_mb_max": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "heap_capacity_mb_max": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "sample_evidence_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^ev-[a-z0-9-]+$"
+                }
+              },
+              "observation_window_ms": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "pause_share_of_window": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "minimum": 0.0,
+                "maximum": 1.0
+              }
+            }
+          }
+        },
+        "gc_causes_top": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "cause",
+              "count"
+            ],
+            "properties": {
+              "cause": {
+                "type": "string",
+                "minLength": 1
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        },
+        "overall_stw": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "non_gc_pause_time_ratio"
+          ],
+          "properties": {
+            "non_gc_pause_time_ratio": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "minimum": 0.0,
+              "maximum": 1.0
+            }
+          }
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "evidence_id",
+          "source_file_id",
+          "event_timestamp",
+          "raw_line_range",
+          "excerpt"
+        ],
+        "properties": {
+          "evidence_id": {
+            "type": "string",
+            "pattern": "^ev-[a-z0-9-]+$"
+          },
+          "source_file_id": {
+            "type": "string",
+            "pattern": "^g[0-9]+$"
+          },
+          "event_timestamp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "raw_line_range": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "gc_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "gc_event_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "excerpt": {
+            "type": "string"
+          }
+        }
+      },
+      "propertyNames": {
+        "pattern": "^ev-[a-z0-9-]+$"
+      }
+    },
+    "parse_warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "budget_exceeded": {
+        "const": true
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "truncation_summary": {
+        "type": "object"
+      },
+      "summary": {
+        "type": "null"
+      },
+      "confirmed_facts": {
+        "maxItems": 0
+      },
+      "signals": {
+        "maxItems": 0
+      },
+      "evidence": {
+        "maxProperties": 0
+      },
+      "refusals": {
+        "contains": {
+          "properties": {
+            "code": {
+              "const": "BUDGET_EXCEEDED"
+            }
+          }
+        }
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "inputs": {
+        "minItems": 1
+      },
+      "comparability": {
+        "type": "object"
+      },
+      "summary": {
+        "type": "object"
+      },
+      "refusals": {
+        "not": {
+          "contains": {
+            "properties": {
+              "code": {
+                "const": "BUDGET_EXCEEDED"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
