@@ -337,3 +337,15 @@ DOT015/016 PARTIAL、DOT017 P1 OPEN、DOT018/019 P2 OPEN保持原验收（Bundle
 - **DOT-023 P2 OPEN — symmetric structural acquisition-frame classification.** LockAnalyzer:396–419 的正向匹配已精确化，但:404–409的排除仍按整帧子串，其中应用层正常调用者的命名可能导致:244–253丢失实际独占等待边。以新增无footer混合锁环正控为基础，保持实际JDK锁获取、拥有者、等待对象和状态不变，仅改变其下方普通业务调用者名称（在前10帧内），独立验证不会因名称相似而消失。按结构识别真实JDK条件等待/超时方法，保留真实排除负控，并测试混合3/4节点环。静态可达漏判边界，未执行该反例或观察实际生产误诊；为原有排除逻辑的残余问题，不归因为本轮新引入的回归。
 
 DOT015/016 PARTIAL、DOT017/020 P1 OPEN、DOT018/019/022 P2 OPEN（具体相关逻辑未修改，Unicode匹配/锁获取正向匹配不等于关闭原门槛）。DOT021与DOT001–014保持限定VERIFIED，#1–7 CLOSED。真实Agent仍AUTHOR-RUN/PARTIAL，Phase2/3未完成独立整体验收。仅维护审计文档，未执行项目代码、触发CI或改main/Issue/release。
+
+
+## 审核记录 031 · 2027-01-01（UTC+8） — Profile/GC and redaction contracts
+
+审核对象：main `8df2bccce7ada8868c576876d3de655639c16080`（相对030向前4、落后0，5文件）。独立模型 GPT-6.2 Astra Ultra。[CI 53149624103](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53149624103) JDK17 job164585632502/JDK21 job164585632559 均299/299、零失败/错误/跳过；新增 ProfileAndGcAdversarialMatrixTest 38/38、RedactorCrossSubcommandAndCliContractTest 41/41。两job、整体均success。JDK21平台线程包18405791444/14921B SHA256 4f95c6fdc0289739a3879bd7fd823425795ea2220f884649a9eebf00375ab720（metadata/log，未解包）。旧 v0.2.0 tag和资产摘要不变，不含本轮变更。
+
+- Histogram:19–25 支持可选的 jcmd PID 首行；新矩阵验证模块/描述符、原行号、重复/无效前缀、溢出和精确整数总量，输入为合成文本，未独立现场采集。Folded stacks深度/递归与两类排名、GC精确UTF8预算、单事件和截尾/混合收集器拒判均新增正负控；当前仍未改变DOT019的排序契约。
+- Main:181–187 两种脱敏模式下I/O与一般异常诊断均不再复述异常原消息，跨子命令合成无效参数/读取失败验证退出码和stdout/stderr形态；权限负例有条件执行，Linux CI JVM内调用并非Windows独立CLI进程验证。DOT021保持原限定VERIFIED，覆盖扩大不等于所有异常路径均已验证。
+- **DOT-024 P1 OPEN — reconcile native capture identity.** Histogram:19–25 接纳原生PID前缀但只记录已见前缀；ProfileAnalyzer:53–57,71–73未传递该已观察身份，Provenance:46–66 仅比较声明与已暴露的身份字段。当有明确原生身份且与跨工件声明冲突时，不应当作同源。合成一致/冲突/缺失三组与双输入顺序验证；私下绑定同次分析字节中的身份，矛盾时保留子报告、拒绝已匹配跨工件链接，输出不泄露原值。与DOT017的并发文件变更不同，此处不依赖输入变化。静态推导，未观察生产误诊。
+- **DOT-025 P1 OPEN — preserve complete path redaction.** 新跨子命令脱敏矩阵覆盖声明的有限合成样本，但部分合法路径形态存在回归风险。增加独立/组合报告的合成路径组件矩阵，验证全文JSON中所有首中尾标记被遮蔽、正常诊断标识仍可读；缺少该独立回归验收之前不能宣称全面脱敏。未观察真实数据泄漏。具体安全细节不公开。
+
+DOT015/016 PARTIAL，DOT017/020 P1 OPEN、DOT018/019/022/023 P2 OPEN，原对应门槛未修。DOT001–014及021保持限定VERIFIED，#1–7 CLOSED（原有限合约不据此循环开关）。真实Agent仍AUTHOR-RUN/PARTIAL，Phase2/3独立整体验收未完成。仅维护审计文档；未执行项目、触发CI、新增或修改Issue/main/release。
