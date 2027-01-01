@@ -292,3 +292,14 @@ Phase2 已合入原型，**独立验收未通过**；上述是静态证据及已
 - **DOT-016 P2 PARTIAL**：GcSemanticValidator:110–155,158–178已添加事实type/marker/gc_id、series/signal type、八项唯一check及非空约束；未裁剪及裁剪BT03正控、合法Mixed/banner/错整数/错marker、empty/duplicate checks负控实际CI通过。仍有两项原契约边界：1）:110–122 `Number.intValue()` 截断/溢出可将2.5或4294967298当作2并通过BT03合法Full evidence；schema gc-report-v1.json:262–264的details只约束object。要求精确非负整型范围，加入分数/溢出负控。2）:162–178将任意INPUT_LIMIT_EXCEEDED作为空checks例外并允许COMPARABLE；对真实生成双输入limit报告（GcAnalyzer:39–51）的有限变异，将status/provenance改为COMPARABLE/EXPLICIT_PID_MATCH并移除INCOMPARABLE_LOGS，其他空证据、UNKNOWN collector/null ratio保留，按现逻辑可能通过。要求仅允许精确合法limit拒判形态，双输入比较中止必须不能COMPARABLE；保持单输入limit及budget紧凑拒判正控。均是验证器静态反例，不是已观测生成器错误。
  
 #1–7保持CLOSED，DOT001–014在限定范围VERIFIED，DOT015/016继续PARTIAL；当前真实Agent会话仍待，不批准整体Phase2或后续阶段。仅维护独立审计文档，未执行代码。
+
+
+## 审核记录 027 · 2027-01-01（UTC+8） — Phase3 profile / bundle prototype
+
+审核对象：main `4eaf1effcb8e113dedb100a81a7ff3f1795ddac9`（相对Audit026向前5、落后0，36文件；PR #10/#11合入）。独立模型 GPT-6.2 Astra Ultra。[CI 53084967912/JDK17 job164383127898](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53084967912/job/164383127898) 及 [JDK21 job164383128193](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53084967912/job/164383128193) 各156/156、零失败/跳过，新增47（profile10 unit+20 blind、bundle3 unit+14 blind）。JDK17既有18次GC Schema校验以及新增flame5/histo6/bundle4份合成/派生报告Schema通过；JDK21平台线程包18380245331/15028B/SHA256 cd03a62e2e5ec92794b1122214ba33f8fa321f4084b54207f65174ca98088e36（元数据/日志，未解包）。新模块的fixture为合成，递归folded独立frame/leaf权重、原始数组descriptor及总量不符拒判、同/异声明、合成脱敏、预算与证据闭合已有积极CI证据；真实独立采集/外部Agent会话尚未验。以下为源码静态反例。
+
+- **DOT-017 P1 OPEN — bind provenance to the same analyzed bytes.** BundleAnalyzer:35–45,75–79先运行子分析器、随后调用Provenance.add; Provenance:32–64仅检查前次input hash非空，重新打开文件获取声明（未将第二次读绑定到先前摘要）。诊断报告与跨工件身份/时钟判断可能来自同一路径不同内容；离线约定不能保证文件未变化，未观察实际竞态。建议单次有界读取、同一已验证不可变快照或者同读取流同时获取声明与摘要；无法匹配则拒绝/降级跨工件链接，不重复盲读。用受控临时合成输入在两读取阶段之间替换内容，原文件无变更正控通过且改动负例不能输出已匹配相关性；校验完整SHA、字节/行号和限额。不得以另一次读取仅凭路径或非空hash当同源证明。
+- **DOT-018 P2 OPEN — link observed events, not metadata alone.** GcLogParser:211–215可保存GC启动banner但无暂停；GcComparabilityChecker:98–101返回INSUFFICIENT_EVIDENCE，GcSeriesAnalyzer:21–24,51–58仍保存banner。BundleAnalyzer:114–127允许该拒判并fallback任意首个evidence；:57–67可与有效histo产生相关信号。仅含Using G1的合成日志加合法一行histo应无GC事件链接；具有一致声明时也不能将启动banner当已观察暂停。即使Young-only合法GC有真实事件，现fallback也可能优先选banner，而非:85–89的series事件证据。按工件类型选择真正事件/行/观察锚；区分子报告中仅增长证据不足但有正确事件与完全无观察。补banner-only/no-event负控和Young-only正控，检查精确signal引用，以及validator拒绝仅元信息引用。无生产误诊实测。
+- **DOT-019 P2 OPEN — histogram ranking contract.** Histogram:35–43仅检查连续rank，按输入前N行截取；ProfileSemanticValidator:50–61检查rank/行序和总量，但不校验bytes降序。合成合法外形表，rank1 1个16B、rank2 1个1600B、Total 2/1616；`--top 1`可将第一小项作为top_classes且总量正确。若契约限定HotSpot排序表，应拒绝乱序或显式重排真实字节降序并保留源行/原rank；对top截断之外的行也验证，同字节稳定排序正控、逆序/总量正确负控与真实HotSpot采样。静态未运行。
+
+DOT015/016源码与测试均未改，保持PARTIAL（单数字归属、数值ID和超限比较形态）；DOT001–014限定VERIFIED、#1–7 CLOSED。不得因绿CI或新功能合入认定Phase2/3整体验收完成。仅维护文档，未新增Issue、执行项目代码或发布。
