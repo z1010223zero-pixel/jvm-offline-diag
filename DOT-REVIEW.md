@@ -349,3 +349,19 @@ DOT015/016 PARTIAL、DOT017/020 P1 OPEN、DOT018/019/022 P2 OPEN（具体相关�
 - **DOT-025 P1 OPEN — preserve complete path redaction.** 新跨子命令脱敏矩阵覆盖声明的有限合成样本，但部分合法路径形态存在回归风险。增加独立/组合报告的合成路径组件矩阵，验证全文JSON中所有首中尾标记被遮蔽、正常诊断标识仍可读；缺少该独立回归验收之前不能宣称全面脱敏。未观察真实数据泄漏。具体安全细节不公开。
 
 DOT015/016 PARTIAL，DOT017/020 P1 OPEN、DOT018/019/022/023 P2 OPEN，原对应门槛未修。DOT001–014及021保持限定VERIFIED，#1–7 CLOSED（原有限合约不据此循环开关）。真实Agent仍AUTHOR-RUN/PARTIAL，Phase2/3独立整体验收未完成。仅维护审计文档；未执行项目、触发CI、新增或修改Issue/main/release。
+
+
+## 审核记录 032 · 2027-01-01（UTC+8） — Independent verification of eight audit follow-ups
+
+审核对象：main `5ff113edbeda24374722383b3318f87240cbe85d`（相对031向前2、落后0，25文件）。独立模型 GPT-6.2 Astra Ultra。[CI 53151833645](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53151833645) JDK17 job164592558415/JDK21 job164592558065 均318/318、零失败/错误/跳过，较031新增19项。JDK21平台线程包18406443804/14933B SHA256 ea0db0e12910f7d058204e7871dc5f46948c618e6397c10aaf6b68464d2ebc56（metadata/log，未解包）。旧v0.2.0 tag/资产摘要不变。
+
+- **DOT-015 P1 VERIFIED（原数值decorator歧义）**：GcLogParser:257–305,391–404 与Main解析增加显式布局，AUTO单数字不再成为PID，明确PID-only相等/冲突、PID+TID正负控。GcFixtureBlindTest:160–189包含冻结JDK17 PID-only实采、原TID-only恒定数字切片（20–49/50–109）不再报EXPLICIT_PID_MATCH；保留推断连续性与显式声明身份的边界，非同一物理JVM认证。显式布局需采集方真实信息。
+- **DOT-016 P2 VERIFIED（原具体突变）**：GcSemanticValidator:110–135,172–205检查非负精确整数及输入限额拒判形态；原小数/溢出ID、虚构COMPARABLE输入超限组合拒绝，真实单/双输入limit正控通过。非所有任意编辑报告完整真实性证明。
+- **DOT-017 P1 PARTIAL**：Provenance:46–163和BundleAnalyzer新有界捕获，同一读取同时计算摘要/计数/声明再比较子报告；BundleUnitTest:38–62 GC输入在捕获和子分析之间换内容被拒，未改内容正控可关联。但JstackParser:94–103,144–146,404–412,452–462仍先单独打开文件计hash、再另开解析，旧hash与分析字节可能分离。即使外部捕获与子解析前hash相等，也不能证明实际线程栈来自同一字节集。需jstack同一有界读取或不可变快照，增加子分析实际读取生命周期两阶段替换的确定性负控，以及原样正控；保持分析字节/行数/hash一致。为旧残余，未观察实际竞态。
+- **DOT-018 P2 VERIFIED（原banner/Young-only门槛）**：BundleAnalyzer:145–190及BundleSemanticValidator:96–99按类型锚定，0 complete event不关联；GC checker对不完整事件发出TRUNCATED_LOG，观察入口拒绝该报告。BundleUnitTest:64–87实测banner-only无signal、Young-only精确GC事件链接、替换为banner的负控拒绝。validator对任意人工改写child仅检查complete总数与event type等有限形态，不是独立证明每个被篡改锚都是完整GC事件。
+- **DOT-019 P2 VERIFIED（排序契约）**：Histogram对全部行非递增字节排序检查（包括top以外），ProfileUnitTest:38–54 equal bytes正控和逆序；ProfileBlindTest新增冻结JDK17 jcmd histogram正控，核对1061176B总量、第一项和两个前/后截断边界逆序负控（后者无summary/evidence）。CI证实冻结文件分析，非独立现场采集。
+- **DOT-020 P1 PARTIAL**：JstackParser:45–56,264–313,392–395改结构匹配，VirtualThreadScopeTest:72–126新增带原先触发词的普通平台线程、有/无footer的锁环保留，与合成mounted-carrier共存正负控通过。但其“real JDK21 mounted carrier”是代码中的固定文本，非真实JDK21现场载体捕获；当前动态平台线程CI不能替代载体证据，保持原真实mounted负控待验。原名称误判范围显著改善。
+- **DOT-022 P2 VERIFIED（原组合拒判）**：Provenance使用容错文本读取并检查摘要，跳过已拒绝/非unified GC。BundleUnitTest末项覆盖合法及损坏legacy两种 × 两CLI顺序，各保留两个子报告、有效jstack原死锁、GC拒绝及无跨件signal；是原组合限定通过。
+- **DOT-023 P2 VERIFIED（原名称类比误排除）**：LockAnalyzer:54–69,419–443正/负均按精确方法解析；JstackEdgeAndLockGraphMatrixTest:120–153 五种业务调用名称及3/4环正控、七种真实JDK方法名合成排除负控通过，非所有JUC和现场超时采集验收。
+
+DOT024 P1 OPEN：原生jcmd PID仍仅pidSeen，Provenance捕获未核对该声明；DOT025 P1 OPEN：本轮无路径脱敏对应修复，仅额外参数诊断测试。两项作者也登记下一轮，尚未独立验收。DOT021及DOT001–014保持限定VERIFIED、#1–7 CLOSED。真实Agent仍AUTHOR-RUN/PARTIAL，Phase2/3独立整体验收未完成。仅更新审计文档，未执行项目、触发CI、修改main/Issue/release。
