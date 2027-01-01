@@ -397,3 +397,15 @@ DOT024 P1 OPEN：原生jcmd PID仍仅pidSeen，Provenance捕获未核对该声�
 - DOT017/020/025仍PARTIAL，真实载体、同字节绑定及原脱敏回归未完成。DOT024等既有状态不变，#1–7 CLOSED。真实Agent仍AUTHOR-RUN/PARTIAL，Phase2/3整体验收未完成。暂无新增确定P1。
 
 仅维护审计文档，未运行源码、触发CI、修改main/Issue/release。
+
+
+## 审核记录 036 · 2027-01-02（UTC+8） — Streaming provenance, real carrier and parser boundaries
+
+审核对象：main `aadbf757929147266326c8da70f7d7c9b5d07455`（相对035向前3、落后0，9文件）。独立模型 GPT-6.2 Astra Ultra。[CI53206056152](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53206056152)，JDK17 job164763924634/JDK21 job164763924259 各400/400、零失败/错误/跳过；EdgeAndLockGraphMatrix32/32、RedactorCrossSubcommandAndCliContract61/61、BundleUnit8/8。JDK17 9输入/12负控，JDK21 13输入（包含1个去footer派生文件）/20负控。证据artifact18428370791/17276B SHA256 9562e8ac39bd755a436baf602298396f9d8e60e870fd5562d3499ddba106ceb7（元数据、日志，未解包；不等价独立读取所有原始捕获）。中间53205811101 JDK21 400/400但新增VT oracle失败：期望错误码与实际既有契约不一致；最终检查按真实契约并保留事实、身份与负控，非跳过失败测试。
+
+- **DOT-017 P1 VERIFIED（原jstack哈希与实际解析字节绑定）**：JstackParser:98–115,157–203,436–445 一次受限DigestInputStream/strict UTF-8读完成接受的输入的hash、byteSize、lineCount；BundleUnitTest:62–96 原文件正控与provenance→jstack子分析间修改负控，分别从独立读取计算hash，修改后INCOMPARABLE、无跨证据信号、子报告hash对应修改后内容。不是源文件物理不可变性保证；提前行数/字节拒绝时统计可能是读取前缀、hash为空，拒绝型诊断字段应明确口径而不为hash继续无界读取。
+- **DOT-020 P1 VERIFIED（真实HotSpot JDK21挂载carrier范围）**：FixtureGenerator:554–623 反射执行真实virtual thread并在同步块内sleep维持挂载，同时制造两平台线程监视器环；CI:161–193 实际抓取/CLI/验证。verify_jdk21_live.py:591–637 校验raw marker、唯一INSUFFICIENT_EVIDENCE且含virtual_thread_lock_ownership、唯一平台JVM_REPORTED_DEADLOCK、MXBean独立边重构及引用归属；:779–790 两负控移除refusal和raw marker均拒绝，最终CI通过。非所有VT锁、pinning诊断、非HotSpot或其他JDK全面支持；未独立解包核算原始capture。
+- **DOT-025 P1 VERIFIED（原括号路径边界）**：Redactor新增路径分隔与合法组件识别；RedactorCrossSubcommandAndCliContractTest:150–192,224–259 20组固定路径用五条subcommand路径的原始/安全输出对照，覆盖此前缺失的合成Windows目录组件、相对路径等；保护前中尾标记且保留诊断上下文。带空格histo使用INVALID_INPUT拒绝控制，而非成功分析；仅有限合成回归，不宣称任意文件名、日志和秘密零泄漏。
+- **DOT-026 P2 PARTIAL**：JstackParser:47–49,68–70 DOTALL及空名称支持修复已知合法Unicode名称/引号/footer；:360–370增加不识别头的隔离。JstackEdgeAndLockGraphMatrixTest:221–276 合成双线程死锁及闭合引号异常头面向聚合事实/状态的负控通过。尚需更完整的异常头边界与各线程原始证据、ID、状态、锁归属的独立断言，确保无法识别的头不会把后续栈归入上一线程。部分通过，未知头隔离残余并非本轮新增生产故障；未执行额外反例。
+
+DOT001–025原状态除上述三项限定通过外不变，#1–7维持限定结案；独立Phase2/3与真实Coding Agent E2E仍未完成，旧v0.2.0 tag与资产摘要未变，不含本轮修复。仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
