@@ -249,27 +249,87 @@ class JstackEdgeAndLockGraphMatrixTest {
         var fact = report.confirmedFacts().get(0);
         assertEquals("JVM_REPORTED_DEADLOCK", fact.code());
         assertEquals(Set.of("", unicodeName), Set.copyOf((List<String>) fact.details().get("involved_threads")));
+        assertEquals(3, fact.evidenceIds().size());
+        var evByThread = new java.util.HashMap<String, io.github.zero.jvmdiag.model.JstackReport.EvidenceItem>();
+        for (String eid : fact.evidenceIds()) {
+            var ev = report.evidence().get(eid);
+            assertNotNull(ev);
+            if (ev.threadName() != null) {
+                evByThread.put(ev.threadName(), ev);
+            }
+        }
+        assertEquals(Set.of("", unicodeName), evByThread.keySet());
+        assertEquals("0x101", evByThread.get("").nid());
+        assertEquals(List.of(3, 7), evByThread.get("").rawLineRange());
+        assertTrue(evByThread.get("").excerpt().contains("- locked <0xe1>"));
+        assertEquals("0x102", evByThread.get(unicodeName).nid());
+        assertEquals(List.of(9, 13), evByThread.get(unicodeName).rawLineRange());
+        assertTrue(evByThread.get(unicodeName).excerpt().contains("- locked <0xe2>"));
     }
 
-    @Test
-    void unrecognizedThreadHeaderClosesPreviousThreadWithoutAbsorbingStateOrLocks() throws Exception {
-        // DOT-026: malformed/unrecognized thread header must close the prior thread and not absorb frames/locks.
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "\"corrupt-header\" unexpected \"quote\" in meta",
+            "\"unclosed-thread-name #99 prio=5 tid=0x99 nid=0x99",
+            "\"no-id-metadata\" daemon runnable",
+            "#42 \"unclosed-compact-header prio=5 tid=0x99",
+            "#42 bare-compact-worker prio=5 tid=0x99 nid=0x99",
+            "BareUnquotedWorker prio=5 tid=0x99 nid=0x99"
+    })
+    void unrecognizedThreadHeaderClosesPreviousThreadWithoutAbsorbingEvidenceStateOrLocks(String badHeader) throws Exception {
+        // DOT-026: any malformed/unrecognized unindented header must close the prior thread
+        // and never attribute subsequent state, stack frames, monitors, or ownable synchronizers to it.
         String body = ""
                 + thread(1, "owner-real", "RUNNABLE")
                 + "    at demo.Real.run(Real.java:10)\n"
                 + "    - locked <0xf1> (a java.lang.Object)\n\n"
-                + "\"corrupt-header\" unexpected \"quote\" in meta\n"
+                + badHeader + "\n"
                 + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
                 + "    at demo.Fake.enter(Fake.java:20)\n"
                 + "    - waiting to lock <0xf2> (a java.lang.Object)\n"
-                + "    - locked <0xf2> (a java.lang.Object)\n\n"
+                + "    - parking to wait for <0xf3> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)\n"
+                + "    - locked <0xf2> (a java.lang.Object)\n"
+                + "   Locked ownable synchronizers:\n"
+                + "    - <0xf3> (a java.util.concurrent.locks.ReentrantLock$NonfairSync)\n\n"
                 + thread(2, "partner", "BLOCKED")
                 + "    at demo.Partner.enter(Partner.java:30)\n"
                 + "    - waiting to lock <0xf1> (a java.lang.Object)\n"
                 + "    - locked <0xf2> (a java.lang.Object)\n";
+
+        Path dumpFile = Files.writeString(dir.resolve("unrecognized_header.txt"), HEADER + body);
+        var parsed = new io.github.zero.jvmdiag.jstack.JstackParser().parse(
+                dumpFile, "d1", 50_000_000L, 500_000);
+        assertEquals(2, parsed.threads().size());
+        assertTrue(parsed.parseWarnings().stream().anyMatch(w -> w.contains("unrecognized thread header")),
+                "Expected parser warning for unrecognized header: " + parsed.parseWarnings());
+
+        var t1 = parsed.threads().get(0);
+        assertEquals("owner-real", t1.name());
+        assertEquals("0x1", t1.tid());
+        assertEquals("0x65", t1.nid());
+        assertEquals("RUNNABLE", t1.state());
+        assertEquals(List.of("demo.Real.run(Real.java:10)"), t1.stackFrames());
+        assertEquals(List.of("0xf1"), t1.lockedIds());
+        assertTrue(t1.waitingToLockIds().isEmpty());
+        assertTrue(t1.parkingToWaitIds().isEmpty());
+        assertTrue(t1.lockedOwnableSynchronizerIds().isEmpty());
+        assertEquals(3, t1.startLine());
+        assertEquals(6, t1.endLine());
+        assertFalse(String.join("\n", t1.rawLines()).contains("demo.Fake.enter"));
+        assertFalse(String.join("\n", t1.rawLines()).contains("0xf2"));
+
+        var t2 = parsed.threads().get(1);
+        assertEquals("partner", t2.name());
+        assertEquals("0x2", t2.tid());
+        assertEquals("0x66", t2.nid());
+        assertEquals("BLOCKED", t2.state());
+        assertEquals(List.of("demo.Partner.enter(Partner.java:30)"), t2.stackFrames());
+        assertEquals(List.of("0xf1"), t2.waitingToLockIds());
+        assertEquals(List.of("0xf2"), t2.lockedIds());
+        assertTrue(t2.lockedOwnableSynchronizerIds().isEmpty());
+
         var report = analyze(body, 12_288);
         assertEquals(2, report.summary().totalThreadsPerDump().get("d1"));
-        // If owner-real had absorbed the corrupt header's waiting-to-lock <0xf2>, it would falsely form a cycle with partner!
         assertTrue(report.confirmedFacts().isEmpty(), "Unrecognized header must not cause false lock cycle");
         assertEquals(1, report.summary().threadStatesLatest().getOrDefault("RUNNABLE", 0));
         assertEquals(1, report.summary().threadStatesLatest().getOrDefault("BLOCKED", 0));

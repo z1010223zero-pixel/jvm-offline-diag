@@ -46,7 +46,6 @@ public final class JstackParser {
     private static final Pattern CAPTURE_SESSION_HEADER = Pattern.compile("^#\\s*capture_session\\s*=\\s*(\\S+)\\s*$");
     // HotSpot can print literal quotes, empty names, or Unicode line separators inside a physical line.
     private static final Pattern THREAD_HEADER = Pattern.compile("^\"(.*)\"\\s+([^\"]*)$", Pattern.DOTALL);
-    private static final Pattern UNRECOGNIZED_HEADER_CANDIDATE = Pattern.compile("^(?:\".*\"|#\\d+\\s+\".*\")", Pattern.DOTALL);
     // Structural HotSpot virtual-thread and mounted-carrier markers (never match arbitrary thread/app names).
     private static final Pattern COMPACT_VIRTUAL_HEADER = Pattern.compile(
             "^#\\d+\\s+\".*\"\\s+virtual\\b[^\"]*$|^VirtualThread\\[#[^\\]]+\\]", Pattern.DOTALL);
@@ -357,17 +356,6 @@ public final class JstackParser {
                     inOwnableSync = false;
                     continue;
                 }
-                if (inThread && UNRECOGNIZED_HEADER_CANDIDATE.matcher(line).find()) {
-                    // An unrecognized thread header must close the previous thread so subsequent frames/locks are never absorbed.
-                    threads.add(new ParsedThread(
-                            threadIdx++, curName, curTid, curNid, curState,
-                            curStartLine, curEndLine, curRawLines, curFrames,
-                            curLocked, curWaiting, curParking, curLockedOwnableSync));
-                    inThread = false;
-                    inOwnableSync = false;
-                    warnings.add(sourceFileId + ": unrecognized thread header at line " + lineNo);
-                    continue;
-                }
                 if (inThread) {
                     if (line.isBlank()) {
                         if (curRawLines.size() == 1 || inOwnableSync
@@ -389,6 +377,19 @@ public final class JstackParser {
                                 curLocked, curWaiting, curParking, curLockedOwnableSync));
                         inThread = false;
                         inOwnableSync = false;
+                        continue;
+                    }
+                    if (!Character.isWhitespace(line.charAt(0))) {
+                        // Valid HotSpot thread body lines are always indented; any unindented line
+                        // (e.g. unclosed/malformed/unrecognized thread header or section boundary)
+                        // must close the previous thread so subsequent state/frames/locks are never absorbed.
+                        threads.add(new ParsedThread(
+                                threadIdx++, curName, curTid, curNid, curState,
+                                curStartLine, curEndLine, curRawLines, curFrames,
+                                curLocked, curWaiting, curParking, curLockedOwnableSync));
+                        inThread = false;
+                        inOwnableSync = false;
+                        warnings.add(sourceFileId + ": unrecognized thread header or section boundary at line " + lineNo);
                         continue;
                     }
 
