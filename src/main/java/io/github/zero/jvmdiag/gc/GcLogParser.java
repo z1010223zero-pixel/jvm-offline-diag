@@ -23,6 +23,7 @@ public final class GcLogParser {
     private static final String NUMBER = "\\d{1,16}(?:\\.\\d{1,9})?";
     private static final Pattern SECONDS = Pattern.compile(NUMBER + "s");
     private static final Pattern MILLIS = Pattern.compile("\\d{1,16}ms");
+    private static final Pattern NEGATIVE_UPTIME = Pattern.compile("-" + NUMBER + "m?s");
     private static final Set<String> LEVELS = Set.of("info", "debug", "trace", "warning", "error");
     private static final Pattern NUMERIC_DECORATOR = Pattern.compile("\\d{1,10}");
     private static final String SIZE = "(" + NUMBER + "[BKMGTP])";
@@ -174,6 +175,10 @@ public final class GcLogParser {
                     } catch (DateTimeException ex) {
                         warn("Malformed wall clock");
                     }
+                } else if (NEGATIVE_UPTIME.matcher(v).matches()) {
+                    // A valid wall clock must not mask an impossible JVM uptime.
+                    reversed = true;
+                    warn("Negative JVM uptime");
                 } else if (MILLIS.matcher(v).matches()) {
                     double ms = Double.parseDouble(v.substring(0, v.length() - 2));
                     if (ms >= 1e11) {
