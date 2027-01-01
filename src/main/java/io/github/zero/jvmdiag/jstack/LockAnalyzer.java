@@ -38,6 +38,18 @@ import java.util.Set;
  * - Redacts all exported thread names, summaries, and excerpts when redact=true (DOT-005).
  */
 public final class LockAnalyzer {
+    private static final Set<String> EXCLUSIVE_ACQUIRE_METHODS = Set.of(
+            "java.util.concurrent.locks.AbstractQueuedSynchronizer.acquire",
+            "java.util.concurrent.locks.AbstractQueuedSynchronizer.acquireInterruptibly",
+            "java.util.concurrent.locks.AbstractQueuedSynchronizer.acquireQueued",
+            "java.util.concurrent.locks.ReentrantLock$Sync.lock",
+            "java.util.concurrent.locks.ReentrantLock$NonfairSync.lock",
+            "java.util.concurrent.locks.ReentrantLock$FairSync.lock",
+            "java.util.concurrent.locks.ReentrantLock.lock",
+            "java.util.concurrent.locks.ReentrantLock.lockInterruptibly",
+            "java.util.concurrent.locks.ReentrantReadWriteLock$WriteLock.lock",
+            "java.util.concurrent.locks.ReentrantReadWriteLock$WriteLock.lockInterruptibly"
+    );
 
     public record LockAnalysisResult(
             List<ConfirmedFact> confirmedFacts,
@@ -396,12 +408,11 @@ public final class LockAnalyzer {
                     || frame.contains("ConditionObject.await")) {
                 return false;
             }
-            if (frame.contains("AbstractQueuedSynchronizer.acquire")
-                    || frame.contains("ReentrantLock$Sync.lock")
-                    || frame.contains("ReentrantLock$NonfairSync.lock")
-                    || frame.contains("ReentrantLock$FairSync.lock")
-                    || frame.contains("ReentrantLock.lock")
-                    || frame.contains("ReentrantReadWriteLock$WriteLock.lock")) {
+            // Match the full method, ignoring any module prefix and source location.
+            int end = frame.indexOf('(');
+            if (end < 0) end = frame.length();
+            String method = frame.substring(frame.lastIndexOf('/', end) + 1, end);
+            if (EXCLUSIVE_ACQUIRE_METHODS.contains(method)) {
                 hasExclusiveAcquireFrame = true;
             }
         }
