@@ -374,3 +374,15 @@ DOT024 P1 OPEN：原生jcmd PID仍仅pidSeen，Provenance捕获未核对该声�
 - **DOT-024 P1 VERIFIED（原native histogram身份契约）**：Histogram:15–24,52–56记录实际解析值，ProfileAnalyzer:24–32,69–86由同次解析私下带出而不写入报告；BundleAnalyzer:71–78,105–115交给Provenance:95–108,184–193，在报告摘要/计数绑定之后核对原生观察与快照及身份声明。BundleUnitTest:119–198覆盖一致、跨输入及同输入矛盾、缺失原生PID，各两CLI顺序；一致及缺失控制保持原声明范围相关性，矛盾拒判、无相关信号、两个子报告保留，合成原生/声明值不出现在输出。有限通过，不证明声明必然来自同一物理JVM；不关闭DOT017子解析独立读取问题。
 - **DOT-025 P1 PARTIAL（原路径完整脱敏门槛未过）**：新规则及10个合成路径用例确实扩大覆盖（含不同盘符、URI、带空格、组件中其他敏感模式），五类独立/组合命令的原值可达与脱敏后首中尾标记多数按测试验证，含空格histo明确拒判而不是成功脱敏。原审计指出的合法路径边界类别并不在这十例内；当前实现对该边界仍有不完整遮蔽风险。需要针对原失败类别增加默认CLI全文JSON的合成回归：原值确实入报告，首/中/尾均被遮蔽，正常诊断标识不损失，独立及组合命令均覆盖；不能仅凭其他样本通过结案。静态复核，不曾执行原反例或发现真实信息泄漏；具体安全细节不公开。
 - DOT017/020 P1 PARTIAL不变：jstack解析同一字节绑定及真实JDK21 mounted carrier负控未改。DOT015/016/018/019/021/022/023和DOT001–014保留原限定VERIFIED，#1–7 CLOSED。真实Agent仍AUTHOR-RUN/PARTIAL，Phase2/3独立整体验收未完成。本轮无另立的新问题；仅维护审计文档，未运行源码、触发CI、改main/Issue/release。
+
+
+## 审核记录 034 · 2027-01-02（UTC+8） — Comparability, temporal and cross-report edge matrices
+
+审核对象：main `a4823b6b4fee5af09e6d44f7ec70333ab127a603`（相对033向前4、落后0，7文件）。独立模型 GPT-6.2 Astra Ultra。[CI53184542675](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53184542675) JDK17 job164695673822、JDK21 job164695674102各375/375、零失败/错误/跳过；新增两矩阵各23项。JDK17平台线程验证9输入/12负控、JDK21 12输入（含派生）/18负控，真实动态平台线程验证不等价于虚拟线程载体。JDK21平台线程包18420185375/14964B SHA256 24bb385f5362c08185e9865c8622f8a3d0d8ad75efe4bf8c3c7028abcd60a0d3（元数据，未解包）。
+
+- JstackParser:40–43,163–169 收集首个线程前的PID声明，ComparabilityChecker:149–184,229–233,236–276 检查所有输入的声明一致性，只在有一致jvm_instance_id时升级显式身份；PID单独相等仍是推断连续性，不能证明同一物理JVM。SemanticValidatorAndComparabilityMatrixTest:121–139,211–219 含版本、PID、缺失声明、时间顺序、重复样本，以及PID-only正控。JstackParser:40–41,180–189严格日期解析；不把非法日期当合理时间。
+- GcLogParser:23–26,178–181 标记负JVM uptime为reversed；BundleAndGcTrendEdgeMatrixTest:210–231 构造单调墙钟正控与负秒/毫秒、回退/跳跃拒判；:233–245有限轮转排序及原证据归属通过。不是任意日志格式或真实JVM时钟漂移全覆盖。
+- SemanticValidator:114–128 检查中段引用为数组、存在于证据索引且被信号引用；SemanticValidatorAndComparabilityMatrixTest:221–234 证明裁剪后的非空中段引用及悬空ID负控，未独立证明其来源语义、所有引用合法性或存在但未被钉住ID的单独负控。两矩阵亦覆盖四种组合LF/CRLF、原生PID矛盾双CLI顺序及极小预算、重复GC、60类证据配对、五命令预算边界；限合成数据。
+- DOT017/020/025 P1 仍PARTIAL：残余同字节解析绑定、真实JDK21载体样本、原路径完整遮蔽回归均无新修复证据。DOT024及其他既有限定VERIFIED不变，#1–7 CLOSED；无本差异新增确定P1/P2。旧v0.2.0 tag和资产摘要不变。真实Agent仍AUTHOR-RUN/PARTIAL，Phase2/3独立整体验收未完成。
+
+仅维护审计文档，未执行源码、触发CI、修改main/Issue/release。
