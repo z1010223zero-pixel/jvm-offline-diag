@@ -28,6 +28,10 @@ import java.util.Set;
  * to compact BUDGET_EXCEEDED mode (withholding conclusions so evidence closure holds).
  */
 public final class BudgetPruner {
+    public static final class BudgetTooSmallException extends IllegalArgumentException {
+        BudgetTooSmallException(String message) { super(message); }
+    }
+
 
     public static final int DEFAULT_MAX_BYTES = 12_288;
     private static final int MAX_FIXED_POINT_ITERS = 8;
@@ -119,7 +123,7 @@ public final class BudgetPruner {
         );
         compact = updateActualBytes(compact, maxBytes, pruned);
         if (utf8Length(compact) > maxBytes) {
-            throw new IllegalArgumentException(
+            throw new BudgetTooSmallException(
                     "max_bytes=" + maxBytes + " is too small for even the minimal closed BUDGET_EXCEEDED envelope ("
                             + utf8Length(compact) + " bytes)");
         }
