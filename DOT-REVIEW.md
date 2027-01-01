@@ -386,3 +386,14 @@ DOT024 P1 OPEN：原生jcmd PID仍仅pidSeen，Provenance捕获未核对该声�
 - DOT017/020/025 P1 仍PARTIAL：残余同字节解析绑定、真实JDK21载体样本、原路径完整遮蔽回归均无新修复证据。DOT024及其他既有限定VERIFIED不变，#1–7 CLOSED；无本差异新增确定P1/P2。旧v0.2.0 tag和资产摘要不变。真实Agent仍AUTHOR-RUN/PARTIAL，Phase2/3独立整体验收未完成。
 
 仅维护审计文档，未执行源码、触发CI、修改main/Issue/release。
+
+
+## 审核记录 035 · 2027-01-02（UTC+8） — Quoted-thread-name parser boundaries
+
+审核对象：main `a2828e33555190c358da3e1012ba9b41e93984a8`（相对034向前2、落后0，2文件）。独立模型 GPT-6.2 Astra Ultra。[CI53188607546](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53188607546) JDK17 job164708512548、JDK21 job164708512965各387/387、零失败/错误/跳过，新增JstackParserAndPoolFuzzHardeningTest 12/12。JDK17 9输入/12负控、JDK21 12输入（含派生）/18负控；JDK21平台线程包18420914569/14925B SHA256 fc007ff4dfdc18bcdff8e210da03d11019269a2d7294712c397f6e5abe17e98c（元数据未解包）。旧v0.2.0 tag/资产摘要不变。
+
+- JstackParser:46–53,66–68,275–308提升带内部引号的名称/元数据及footer解析；Test:38–83固定四种HotSpot头格式、两个含引号名称以及名称内伪元数据的正负控；:86–132分离monitor/ownable锁、系统与业务线程池、合成虚拟标志的隔离。:135–153固定seed fuzz检查不抛异常，不证明各线程归属或诊断准确率，也没有真实JDK21 mounted carrier捕获。
+- **DOT-026 P2 OPEN — thread-name boundary and attribution.** JstackParser:47,66,68将旧非引号字符类改为默认正则点号，因此含Unicode行分隔符类字符但仍是BufferedReader的一条物理行的非空名称可能不再匹配（:148–150）。与上一版相比属于新覆盖回归；空平台线程名不匹配则是旧残余。:275–308,317–329,341–377未识别的线程头不能保证封闭前线程，其后状态、帧和锁可能被归至前线程，footer也有边界风险。需合成两个不同tid/nid的相邻线程，覆盖空名字、含引号、特殊Unicode名称、状态/锁/源行及footer归属，并验证不支持的头会拒判或隔离而非吸收旧栈。增加真实采集对照前仅为确定静态输入边界推导，未运行反例，未观察真实dump错误归属或损失；非#3/#7原验收复开。
+- DOT017/020/025仍PARTIAL，真实载体、同字节绑定及原脱敏回归未完成。DOT024等既有状态不变，#1–7 CLOSED。真实Agent仍AUTHOR-RUN/PARTIAL，Phase2/3整体验收未完成。暂无新增确定P1。
+
+仅维护审计文档，未运行源码、触发CI、修改main/Issue/release。
