@@ -168,7 +168,27 @@ class RedactorCrossSubcommandAndCliContractTest {
                 new PathCase("\"/Users/leadSpace/mid Space/tailSpace.conf\"",
                         List.of("leadSpace", "mid Space", "tailSpace")),
                 new PathCase("\"C:\\Users\\leadWinSp\\mid WinSp\\tailWinSp.log\"",
-                        List.of("leadWinSp", "mid WinSp", "tailWinSp"))
+                        List.of("leadWinSp", "mid WinSp", "tailWinSp")),
+                new PathCase("/opt/leadParen/mid(1)[2]{3},4/tailParen.log",
+                        List.of("leadParen", "mid(1)[2]{3},4", "tailParen")),
+                new PathCase("C:\\leadWinPar\\mid(x86)\\tailWinPar.conf",
+                        List.of("leadWinPar", "mid(x86)", "tailWinPar")),
+                new PathCase("~/leadTilde/midTilde/tailTilde.log",
+                        List.of("leadTilde", "midTilde", "tailTilde")),
+                new PathCase("~alice/leadUserTilde/midUserTilde/tailUserTilde.conf",
+                        List.of("alice", "leadUserTilde", "midUserTilde", "tailUserTilde")),
+                new PathCase("../leadRelUp/midRelUp/tailRelUp.log",
+                        List.of("leadRelUp", "midRelUp", "tailRelUp")),
+                new PathCase("./leadRelDot/midRelDot/tailRelDot.hprof",
+                        List.of("leadRelDot", "midRelDot", "tailRelDot")),
+                new PathCase("..\\leadWinRel\\midWinRel\\tailWinRel.conf",
+                        List.of("leadWinRel", "midWinRel", "tailWinRel")),
+                new PathCase("\"~/leadTildeSp/mid TildeSp/tailTildeSp.log\"",
+                        List.of("leadTildeSp", "mid TildeSp", "tailTildeSp")),
+                new PathCase("\"../leadRelSp/mid RelSp/tailRelSp.conf\"",
+                        List.of("leadRelSp", "mid RelSp", "tailRelSp")),
+                new PathCase("'/var/leadSq/mid Sq/tailSq.log'",
+                        List.of("leadSq", "mid Sq", "tailSq"))
         );
     }
 

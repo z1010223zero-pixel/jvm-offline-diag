@@ -85,7 +85,23 @@ public final class Redactor {
                     + "nfs|efs|exports|captures|backups)";
 
     private static final String PATH_TAIL_ATOM =
-            "(?:" + REDACTED_PLACEHOLDER_TOKEN + "|[^\\s\"'<>\\]\\)\\};,])";
+            "(?:" + REDACTED_PLACEHOLDER_TOKEN
+                    + "|\\([^)\\s\"'<>]*\\)"
+                    + "|\\[[^\\]\\s\"'<>]*\\]"
+                    + "|\\{[^}\\s\"'<>]*\\}"
+                    + "|,(?=[^\\s\"'<>\\]\\)\\};]+[/\\\\])"
+                    + "|\\\\ "
+                    + "|[^\\s\"'<>\\]\\)\\};,])";
+
+    private static final Pattern QUOTED_REL_PATH_DQ = Pattern.compile(
+            "\"((?:~[A-Za-z0-9._-]*|\\.\\.?)[/\\\\][^\"\\r\\n]+)\"");
+
+    private static final Pattern QUOTED_REL_PATH_SQ = Pattern.compile(
+            "'((?:~[A-Za-z0-9._-]*|\\.\\.?)[/\\\\][^'\\r\\n]+)'");
+
+    private static final Pattern RELATIVE_PATH = Pattern.compile(
+            "(?<![\\p{L}\\p{N}_./\\\\])(?:~[A-Za-z0-9._-]*|\\.\\.?)[/\\\\]"
+                    + PATH_TAIL_ATOM + "+[/\\\\]" + PATH_TAIL_ATOM + "+");
 
     private static final Pattern QUOTED_UNIX_PATH_DQ = Pattern.compile(
             "\"(/(?:" + UNIX_ROOTS + "/[^\"\\r\\n]+|(?:[^/\"\\r\\n\\s]+/){2,}[^\"\\r\\n]+))\"");
@@ -200,6 +216,9 @@ public final class Redactor {
         out = QUOTED_UNIX_PATH_SQ.matcher(out).replaceAll("'[REDACTED_PATH]'");
         out = QUOTED_WIN_PATH_DQ.matcher(out).replaceAll("\"[REDACTED_PATH]\"");
         out = QUOTED_WIN_PATH_SQ.matcher(out).replaceAll("'[REDACTED_PATH]'");
+        out = QUOTED_REL_PATH_DQ.matcher(out).replaceAll("\"[REDACTED_PATH]\"");
+        out = QUOTED_REL_PATH_SQ.matcher(out).replaceAll("'[REDACTED_PATH]'");
+        out = RELATIVE_PATH.matcher(out).replaceAll("[REDACTED_PATH]");
         out = UNIX_PATH.matcher(out).replaceAll("[REDACTED_PATH]");
         out = WIN_PATH.matcher(out).replaceAll("[REDACTED_PATH]");
         // 5. Remaining standalone emails, JWTs, known token prefixes, IPs, and hosts.

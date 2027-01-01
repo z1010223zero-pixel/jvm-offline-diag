@@ -59,6 +59,41 @@ class BundleUnitTest {
         assertTrue(swapped.get("signals").isEmpty());
     }
 
+    @Test void jstackToctouSwapBetweenProvenanceAndSubAnalysisIsRefusedAndSinglePassHashed(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception {
+        // DOT-017: deterministic jstack two-phase swap negative control + unmodified positive control.
+        var threads = java.nio.file.Files.copy(java.nio.file.Path.of("fixtures/bundle/threads.txt"), tmp.resolve("threads.txt"));
+        var gc = java.nio.file.Files.copy(java.nio.file.Path.of("fixtures/bundle/incident.log"), tmp.resolve("incident.log"));
+        var groups = new java.util.LinkedHashMap<String, java.util.List<java.nio.file.Path>>();
+        groups.put("jstack", java.util.List.of(threads));
+        groups.put("gc", java.util.List.of(gc));
+
+        // Positive control: unmodified jstack + gc stays COMPARABLE and hash matches exact file bytes.
+        var ok = new BundleAnalyzer(JSON).analyze(groups, null, null, true, 65536, 10_000_000L, 100_000);
+        assertEquals("COMPARABLE", ok.at("/comparability/status").asText());
+        assertEquals("CO_OBSERVED_ARTIFACTS", ok.at("/signals/0/code").asText());
+        String originalHash = java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(java.nio.file.Files.readAllBytes(threads)));
+        assertEquals(originalHash, ok.at("/reports/0/inputs/0/file_hash_sha256").asText());
+
+        // Negative control: mutating jstack file between provenance snapshot and JstackAnalyzer single-pass read.
+        var swapped = new BundleAnalyzer(JSON).analyze(groups, null, null, true, 65536, 10_000_000L, 100_000, () -> {
+            try {
+                String modified = java.nio.file.Files.readString(threads).replace("\"other\"", "\"other-swapped\"");
+                java.nio.file.Files.writeString(threads, modified);
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+        assertEquals("INCOMPARABLE", swapped.at("/comparability/status").asText());
+        assertEquals("CROSS_ARTIFACT_INCOMPARABLE", swapped.at("/refusals/0/code").asText());
+        assertTrue(swapped.get("signals").isEmpty());
+        String swappedHash = java.util.HexFormat.of().formatHex(
+                java.security.MessageDigest.getInstance("SHA-256").digest(java.nio.file.Files.readAllBytes(threads)));
+        assertNotEquals(originalHash, swappedHash);
+        assertEquals(swappedHash, swapped.at("/reports/0/inputs/0/file_hash_sha256").asText());
+    }
+
     @Test void bannerOnlyGcCannotEmitBundleSignalAndYoungOnlyLinksRealEvent(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tmp) throws Exception {
         // DOT-018 negative control: banner-only GC (0 complete events) + valid histo -> INSUFFICIENT_EVIDENCE, zero signals.
         var bannerGc = java.nio.file.Files.writeString(tmp.resolve("banner.log"),

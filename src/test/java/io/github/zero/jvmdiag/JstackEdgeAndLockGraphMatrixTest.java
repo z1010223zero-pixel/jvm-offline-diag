@@ -217,4 +217,61 @@ class JstackEdgeAndLockGraphMatrixTest {
         assertTrue(compact.signals().isEmpty());
         assertTrue(compact.evidence().isEmpty());
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void emptyThreadNameUnicodeLineSeparatorsAndEmbeddedQuotesParseCleanly() throws Exception {
+        // DOT-026: empty thread name "", Unicode line separators (U+2028/U+2029/U+0085), and embedded quotes.
+        String unicodeName = "worker \"alpha\"\u2028beta\u2029gamma\u0085delta";
+        String body = ""
+                + "\"\" #1 prio=5 tid=0x1001 nid=0x101 waiting for monitor entry\n"
+                + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
+                + "    at demo.Work.enter(Work.java:9)\n"
+                + "    - waiting to lock <0xe2> (a java.lang.Object)\n"
+                + "    - locked <0xe1> (a java.lang.Object)\n\n"
+                + "\"" + unicodeName + "\" #2 prio=5 tid=0x1002 nid=0x102 waiting for monitor entry\n"
+                + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
+                + "    at demo.Work.enter(Work.java:10)\n"
+                + "    - waiting to lock <0xe1> (a java.lang.Object)\n"
+                + "    - locked <0xe2> (a java.lang.Object)\n\n"
+                + "Found one Java-level deadlock:\n"
+                + "=============================\n"
+                + "\"\":\n"
+                + "  waiting to lock monitor 0x1 (object 0xe2, a java.lang.Object),\n"
+                + "  which is held by \"" + unicodeName + "\"\n"
+                + "\"" + unicodeName + "\":\n"
+                + "  waiting to lock monitor 0x2 (object 0xe1, a java.lang.Object),\n"
+                + "  which is held by \"\"\n"
+                + "Found 1 deadlock.\n";
+        var report = analyze(body, 12_288);
+        assertEquals(2, report.summary().totalThreadsPerDump().get("d1"));
+        assertEquals(1, report.confirmedFacts().size());
+        var fact = report.confirmedFacts().get(0);
+        assertEquals("JVM_REPORTED_DEADLOCK", fact.code());
+        assertEquals(Set.of("", unicodeName), Set.copyOf((List<String>) fact.details().get("involved_threads")));
+    }
+
+    @Test
+    void unrecognizedThreadHeaderClosesPreviousThreadWithoutAbsorbingStateOrLocks() throws Exception {
+        // DOT-026: malformed/unrecognized thread header must close the prior thread and not absorb frames/locks.
+        String body = ""
+                + thread(1, "owner-real", "RUNNABLE")
+                + "    at demo.Real.run(Real.java:10)\n"
+                + "    - locked <0xf1> (a java.lang.Object)\n\n"
+                + "\"corrupt-header\" unexpected \"quote\" in meta\n"
+                + "   java.lang.Thread.State: BLOCKED (on object monitor)\n"
+                + "    at demo.Fake.enter(Fake.java:20)\n"
+                + "    - waiting to lock <0xf2> (a java.lang.Object)\n"
+                + "    - locked <0xf2> (a java.lang.Object)\n\n"
+                + thread(2, "partner", "BLOCKED")
+                + "    at demo.Partner.enter(Partner.java:30)\n"
+                + "    - waiting to lock <0xf1> (a java.lang.Object)\n"
+                + "    - locked <0xf2> (a java.lang.Object)\n";
+        var report = analyze(body, 12_288);
+        assertEquals(2, report.summary().totalThreadsPerDump().get("d1"));
+        // If owner-real had absorbed the corrupt header's waiting-to-lock <0xf2>, it would falsely form a cycle with partner!
+        assertTrue(report.confirmedFacts().isEmpty(), "Unrecognized header must not cause false lock cycle");
+        assertEquals(1, report.summary().threadStatesLatest().getOrDefault("RUNNABLE", 0));
+        assertEquals(1, report.summary().threadStatesLatest().getOrDefault("BLOCKED", 0));
+    }
 }

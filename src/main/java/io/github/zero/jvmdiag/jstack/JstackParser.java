@@ -6,10 +6,11 @@ import io.github.zero.jvmdiag.model.ParsedDump.ParsedThread;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
@@ -43,11 +44,12 @@ public final class JstackParser {
     private static final Pattern TIMESTAMP_LINE = Pattern.compile("^(\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2})$");
     private static final Pattern JVM_INSTANCE_HEADER = Pattern.compile("^#\\s*jvm_instance_id\\s*=\\s*(\\S+)\\s*$");
     private static final Pattern CAPTURE_SESSION_HEADER = Pattern.compile("^#\\s*capture_session\\s*=\\s*(\\S+)\\s*$");
-    // HotSpot can print literal quotes inside names. Only the final quote ends the name.
-    private static final Pattern THREAD_HEADER = Pattern.compile("^\"(.+)\"\\s+([^\"]*)$");
+    // HotSpot can print literal quotes, empty names, or Unicode line separators inside a physical line.
+    private static final Pattern THREAD_HEADER = Pattern.compile("^\"(.*)\"\\s+([^\"]*)$", Pattern.DOTALL);
+    private static final Pattern UNRECOGNIZED_HEADER_CANDIDATE = Pattern.compile("^(?:\".*\"|#\\d+\\s+\".*\")", Pattern.DOTALL);
     // Structural HotSpot virtual-thread and mounted-carrier markers (never match arbitrary thread/app names).
     private static final Pattern COMPACT_VIRTUAL_HEADER = Pattern.compile(
-            "^#\\d+\\s+\".*\"\\s+virtual\\b[^\"]*$|^VirtualThread\\[#[^\\]]+\\]");
+            "^#\\d+\\s+\".*\"\\s+virtual\\b[^\"]*$|^VirtualThread\\[#[^\\]]+\\]", Pattern.DOTALL);
     private static final Pattern VIRTUAL_HEADER_META = Pattern.compile(
             "(?:^|\\s)virtual\\b|\\bmounted on\\b|\\(carrier\\)|\\bcarrier\\b",
             Pattern.CASE_INSENSITIVE);
@@ -63,9 +65,9 @@ public final class JstackParser {
     private static final Pattern WAITING_TO_LOCK = Pattern.compile("^\\s+-\\s+waiting to lock\\s+<(0x[0-9a-fA-F]+)>");
     private static final Pattern PARKING_TO_WAIT = Pattern.compile("^\\s+-\\s+parking to wait for\\s+<(0x[0-9a-fA-F]+)>");
     private static final Pattern OWNABLE_SYNC_LOCK = Pattern.compile("^\\s+-\\s+<(0x[0-9a-fA-F]+)>");
-    private static final Pattern DEADLOCK_THREAD_LINE = Pattern.compile("^\"(.+)\":\\s*$");
+    private static final Pattern DEADLOCK_THREAD_LINE = Pattern.compile("^\"(.*)\":\\s*$", Pattern.DOTALL);
     private static final Pattern DEADLOCK_WAIT_OBJECT = Pattern.compile("(?:object|ownable synchronizer)\\s+(0x[0-9a-fA-F]+)");
-    private static final Pattern DEADLOCK_HELD_BY = Pattern.compile("which is held by \"(.+)\"");
+    private static final Pattern DEADLOCK_HELD_BY = Pattern.compile("which is held by \"(.*)\"", Pattern.DOTALL);
 
     public static class InputLimitExceededException extends IOException {
         private final String sourceFileId;
@@ -94,16 +96,23 @@ public final class JstackParser {
     }
 
     public ParsedDump parse(Path path, String sourceFileId, long maxFileBytes, int maxLines) throws IOException {
-        long byteSize = Files.size(path);
-        if (byteSize > maxFileBytes) {
+        long statSize = Files.size(path);
+        if (statSize > maxFileBytes) {
             throw new InputLimitExceededException(
                     sourceFileId,
-                    byteSize,
+                    statSize,
                     0,
                     null,
-                    "File " + sourceFileId + " size " + byteSize + " bytes exceeds limit " + maxFileBytes + " bytes");
+                    "File " + sourceFileId + " size " + statSize + " bytes exceeds limit " + maxFileBytes + " bytes");
         }
-        String sha256 = sha256Hex(path);
+        MessageDigest md;
+        try {
+            md = MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+        long byteSize;
+        String sha256;
 
         String dumpTimestampRaw = null;
         LocalDateTime dumpTimestamp = null;
@@ -145,16 +154,49 @@ public final class JstackParser {
         String curDlThread = null;
         String curDlWaitObj = null;
 
-        try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+        try (var raw = new DigestInputStream(Files.newInputStream(path), md) {
+            long count;
+            boolean overflow;
+            @Override public int read(byte[] b, int off, int len) throws IOException {
+                int n = super.read(b, off, len);
+                if (n > 0) {
+                    count += n;
+                    if (count > maxFileBytes) {
+                        overflow = true;
+                        return -1;
+                    }
+                }
+                return n;
+            }
+            @Override public int read() throws IOException {
+                int b = super.read();
+                if (b >= 0) {
+                    count++;
+                    if (count > maxFileBytes) {
+                        overflow = true;
+                        return -1;
+                    }
+                }
+                return b;
+            }
+        }; BufferedReader reader = new BufferedReader(new InputStreamReader(raw, StandardCharsets.UTF_8.newDecoder()))) {
             String line;
             while ((line = reader.readLine()) != null) {
+                if (raw.overflow) {
+                    throw new InputLimitExceededException(
+                            sourceFileId,
+                            raw.count,
+                            lineNo,
+                            null,
+                            "File " + sourceFileId + " size exceeds limit " + maxFileBytes + " bytes");
+                }
                 lineNo++;
                 if (lineNo > maxLines) {
                     throw new InputLimitExceededException(
                             sourceFileId,
-                            byteSize,
+                            raw.count,
                             lineNo - 1,
-                            sha256,
+                            null,
                             "File " + sourceFileId + " line count exceeds limit " + maxLines);
                 }
 
@@ -312,6 +354,18 @@ public final class JstackParser {
                     // A mounted carrier's monitors cannot be attributed to a platform thread.
                     virtualSeen = true;
                     inThread = false;
+                    inOwnableSync = false;
+                    continue;
+                }
+                if (inThread && UNRECOGNIZED_HEADER_CANDIDATE.matcher(line).find()) {
+                    // An unrecognized thread header must close the previous thread so subsequent frames/locks are never absorbed.
+                    threads.add(new ParsedThread(
+                            threadIdx++, curName, curTid, curNid, curState,
+                            curStartLine, curEndLine, curRawLines, curFrames,
+                            curLocked, curWaiting, curParking, curLockedOwnableSync));
+                    inThread = false;
+                    inOwnableSync = false;
+                    warnings.add(sourceFileId + ": unrecognized thread header at line " + lineNo);
                     continue;
                 }
                 if (inThread) {
@@ -379,6 +433,16 @@ public final class JstackParser {
                     }
                 }
             }
+            if (raw.overflow) {
+                throw new InputLimitExceededException(
+                        sourceFileId,
+                        raw.count,
+                        lineNo,
+                        null,
+                        "File " + sourceFileId + " size exceeds limit " + maxFileBytes + " bytes");
+            }
+            byteSize = raw.count;
+            sha256 = HexFormat.of().formatHex(md.digest());
         }
 
         if (inThread) {
@@ -457,19 +521,4 @@ public final class JstackParser {
         return "UNKNOWN";
     }
 
-    private static String sha256Hex(Path path) throws IOException {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] buf = new byte[8192];
-            try (InputStream in = Files.newInputStream(path)) {
-                int read;
-                while ((read = in.read(buf)) != -1) {
-                    md.update(buf, 0, read);
-                }
-            }
-            return HexFormat.of().formatHex(md.digest());
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
-    }
 }

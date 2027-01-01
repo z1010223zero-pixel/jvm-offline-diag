@@ -36,7 +36,7 @@ public class FixtureGenerator {
 
     public static void main(String[] args) throws Exception {
         if (args.length < 2) {
-            System.err.println("Usage: FixtureGenerator <mode: bt01|bt02|bt03|bt04a|bt04b|bt05|bt06> <outputDir>");
+            System.err.println("Usage: FixtureGenerator <mode: bt01|bt02|bt03|bt04a|bt04b|bt05|bt06|vt_carrier> <outputDir>");
             System.exit(2);
         }
         String mode = args[0];
@@ -51,6 +51,7 @@ public class FixtureGenerator {
             case "bt04b" -> runBt04JvmInstance(outDir, "jvm_b_dump1.txt", "order-sync-b");
             case "bt05" -> runBt05ReentrantLockDeadlock(outDir);
             case "bt06" -> runBt06DualDeadlock2Plus3(outDir);
+            case "vt_carrier" -> runVtCarrierNegativeControl(outDir);
             default -> throw new IllegalArgumentException("Unknown mode: " + mode);
         }
     }
@@ -546,6 +547,76 @@ public class FixtureGenerator {
         List<String> monitorDeadlocked = resolveSortedNames(mx, mx.findMonitorDeadlockedThreads());
 
         writeMxBeanGroundTruth(outDir, "bt06_dual_independent_deadlock_2_plus_3", deadlockedInfos, monitorDeadlocked);
+        captureJstack(outDir.resolve("dump1.txt"));
+        System.exit(0);
+    }
+
+    /**
+     * DOT-020: Genuine HotSpot JDK 21 mounted virtual-thread carrier negative control alongside
+     * a real 2-thread platform deadlock (platform-dl-1 <-> platform-dl-2).
+     * Uses reflection on Thread.ofVirtual() / Thread.Builder so FixtureGenerator compiles on JDK 17
+     * while executing natively on HotSpot JDK 21.
+     */
+    private static void runVtCarrierNegativeControl(Path outDir) throws Exception {
+        Object pinLock = new Object();
+        CountDownLatch vtMounted = new CountDownLatch(1);
+        Runnable vtTask = () -> {
+            synchronized (pinLock) {
+                vtMounted.countDown();
+                try {
+                    Thread.sleep(60_000);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        try {
+            Class<?> builderIface = Class.forName("java.lang.Thread$Builder");
+            Object builder = Thread.class.getMethod("ofVirtual").invoke(null);
+            builderIface.getMethod("name", String.class).invoke(builder, "vt-pinned-worker-1");
+            builderIface.getMethod("start", Runnable.class).invoke(builder, vtTask);
+        } catch (ClassNotFoundException | NoSuchMethodException e) {
+            throw new IllegalStateException("vt_carrier mode requires JDK 21+ (Thread.ofVirtual() unavailable)", e);
+        }
+        if (!vtMounted.await(5, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("Timed out waiting for pinned virtual thread to mount on carrier");
+        }
+
+        Object lockA = new Object();
+        Object lockB = new Object();
+        CountDownLatch bothAcquiredFirst = new CountDownLatch(2);
+
+        Thread p1 = new Thread(() -> {
+            synchronized (lockA) {
+                bothAcquiredFirst.countDown();
+                awaitQuietly(bothAcquiredFirst);
+                synchronized (lockB) {
+                    System.out.println("unreachable-p1");
+                }
+            }
+        }, "platform-dl-1");
+        p1.setDaemon(true);
+
+        Thread p2 = new Thread(() -> {
+            synchronized (lockB) {
+                bothAcquiredFirst.countDown();
+                awaitQuietly(bothAcquiredFirst);
+                synchronized (lockA) {
+                    System.out.println("unreachable-p2");
+                }
+            }
+        }, "platform-dl-2");
+        p2.setDaemon(true);
+
+        p1.start();
+        p2.start();
+        bothAcquiredFirst.await(5, TimeUnit.SECONDS);
+        ThreadInfo[] deadlockedInfos = waitForMxBeanDeadlockInfos(2);
+        ThreadMXBean mx = ManagementFactory.getThreadMXBean();
+        List<String> monitorDeadlocked = resolveSortedNames(mx, mx.findMonitorDeadlockedThreads());
+
+        Thread.sleep(200);
+        writeMxBeanGroundTruth(outDir, "vt_carrier_pinned_plus_platform_deadlock", deadlockedInfos, monitorDeadlocked);
         captureJstack(outDir.resolve("dump1.txt"));
         System.exit(0);
     }

@@ -22,6 +22,10 @@ EXPECTED_BT05_THREADS = {"juc-billing-1", "juc-billing-2"}
 EXPECTED_BT06_CYCLE1 = {"cycle1-alpha", "cycle1-beta"}
 EXPECTED_BT06_CYCLE2 = {"cycle2-gamma", "cycle2-delta", "cycle2-epsilon"}
 EXPECTED_BT06_ALL = EXPECTED_BT06_CYCLE1 | EXPECTED_BT06_CYCLE2
+EXPECTED_VT_CARRIER_PLATFORM_THREADS = {"platform-dl-1", "platform-dl-2"}
+VT_CARRIER_RAW_MARKER_RE = re.compile(
+    r"Carrying virtual thread\b|at\s+(?:java\.base/)?(?:java\.lang\.VirtualThread|jdk\.internal\.vm\.Continuation)\."
+)
 EXPECTED_COMPARABLE_CHECKS = {
     "UNIQUE_INDEPENDENT_SAMPLES",
     "JVM_HEADER_MATCH",
@@ -208,6 +212,7 @@ def verify_all(
     expected_major: str,
     include_extended: bool = False,
     mxbean_gt_by_case: dict[str, dict[str, Any]] | None = None,
+    include_vt_carrier: bool = False,
 ) -> list[str]:
     errors: list[str] = []
     mxbean_gt_by_case = mxbean_gt_by_case or {}
@@ -217,6 +222,8 @@ def verify_all(
         expected_counts["bt05"] = 1
         expected_counts["bt05_no_footer"] = 1
         expected_counts["bt06"] = 1
+    if include_vt_carrier:
+        expected_counts["vt_carrier"] = 1
 
     expected_prefix = f"({expected_major}."
     expected_total_raw = sum(expected_counts.values())
@@ -581,6 +588,51 @@ def verify_all(
                     if r1[1] >= r2[0]:
                         errors.append(f"bt06: dual deadlock footer line ranges overlap: {r1} vs {r2}")
 
+    # 7. Live HotSpot JDK 21 mounted virtual-thread carrier negative control (DOT-020)
+    if include_vt_carrier:
+        vt_raw_metas = raw_meta_by_case.get("vt_carrier", [])
+        if vt_raw_metas:
+            raw_lines = vt_raw_metas[0].get("lines", [])
+            if not any(VT_CARRIER_RAW_MARKER_RE.search(line) for line in raw_lines):
+                errors.append(
+                    "vt_carrier: raw HotSpot dump missing genuine mounted virtual-thread carrier marker "
+                    "('Carrying virtual thread' or VirtualThread/Continuation frame)"
+                )
+        gt_vt = mxbean_gt_by_case.get("vt_carrier")
+        mx_vt_cycles = verify_mxbean_cycles(
+            "vt_carrier", gt_vt, {frozenset(EXPECTED_VT_CARRIER_PLATFORM_THREADS)}, errors
+        )
+        if "vt_carrier" in reports:
+            r = reports["vt_carrier"]
+            refusals = r.get("refusals", [])
+            vt_refs = [ref for ref in refusals if ref.get("code") == "VIRTUAL_THREAD_UNSUPPORTED"]
+            if len(vt_refs) != 1:
+                errors.append(f"vt_carrier: expected exactly 1 VIRTUAL_THREAD_UNSUPPORTED refusal, got {refusals}")
+            else:
+                check_evidence_refs(
+                    r, vt_refs[0].get("evidence_ids", []), "vt_carrier.refusals[VIRTUAL_THREAD_UNSUPPORTED]", errors, vt_raw_metas
+                )
+            facts = r.get("confirmed_facts", [])
+            if len(facts) != 1 or facts[0].get("code") != "JVM_REPORTED_DEADLOCK":
+                errors.append(f"vt_carrier: expected 1 platform JVM_REPORTED_DEADLOCK fact, got {facts}")
+            else:
+                det = facts[0].get("details", {})
+                involved = frozenset(det.get("involved_threads", []))
+                if involved != frozenset(EXPECTED_VT_CARRIER_PLATFORM_THREADS):
+                    errors.append(
+                        f"vt_carrier: expected platform deadlock threads {sorted(EXPECTED_VT_CARRIER_PLATFORM_THREADS)}, got {sorted(involved)}"
+                    )
+                if mx_vt_cycles and {involved} != mx_vt_cycles:
+                    errors.append(f"vt_carrier: report cycle {sorted(involved)} != MXBean cycles {mx_vt_cycles}")
+                resolved = check_evidence_refs(
+                    r, facts[0].get("evidence_ids", []), "vt_carrier.confirmed_facts[0]", errors, vt_raw_metas
+                )
+                ev_threads = {ev.get("thread_name") for ev in resolved if ev.get("thread_name")}
+                if ev_threads != EXPECTED_VT_CARRIER_PLATFORM_THREADS:
+                    errors.append(
+                        f"vt_carrier: platform deadlock evidence attribution mismatch: {sorted(ev_threads)}"
+                    )
+
     return errors
 
 
@@ -591,6 +643,7 @@ def run_mutation_negative_tests(
     expected_major: str,
     include_extended: bool = False,
     mxbean_gt_by_case: dict[str, dict[str, Any]] | None = None,
+    include_vt_carrier: bool = False,
 ) -> tuple[int, list[str]]:
     """Verify that targeted mutations in raw dumps, ground truth, or reports cause verify_all() to fail."""
     failures: list[str] = []
@@ -606,6 +659,7 @@ def run_mutation_negative_tests(
             expected_major,
             include_extended=include_extended,
             mxbean_gt_by_case=mxbean_gt_by_case if mut_mx is None else mut_mx,
+            include_vt_carrier=include_vt_carrier,
         )
         if not errs:
             failures.append(f"mutation {case_name!r} unexpectedly PASSED verify_all()")
@@ -719,6 +773,19 @@ def run_mutation_negative_tests(
         reps["bt06"]["confirmed_facts"][1]["evidence_ids"] = [dl0 if e == dl1 else e for e in f1_eids]
         assert_rejected("bt06_swapped_footer_attribution_same_facts", raw_meta_by_case, reps, bt02_ground_truth)
 
+    if include_vt_carrier and "vt_carrier" in reports:
+        # M19: VT carrier missing VIRTUAL_THREAD_UNSUPPORTED refusal
+        reps = copy.deepcopy(reports)
+        reps["vt_carrier"]["refusals"] = []
+        assert_rejected("vt_carrier_missing_refusal", raw_meta_by_case, reps, bt02_ground_truth)
+
+        # M20: VT carrier raw dump stripped of carrier marker
+        m = copy.deepcopy(raw_meta_by_case)
+        m["vt_carrier"][0]["lines"] = [
+            line for line in m["vt_carrier"][0]["lines"] if not VT_CARRIER_RAW_MARKER_RE.search(line)
+        ]
+        assert_rejected("vt_carrier_missing_raw_marker", m, reports, bt02_ground_truth)
+
     return total_cases, failures
 
 
@@ -733,6 +800,11 @@ def main() -> int:
         "--include-extended",
         action="store_true",
         help="Also verify live BT-05 (with & without footer), BT-06 (2+3 dual cycle), and ThreadMXBean edge-reconstructed cycles",
+    )
+    parser.add_argument(
+        "--include-vt-carrier",
+        action="store_true",
+        help="Also verify live HotSpot JDK 21 mounted virtual-thread carrier negative control (DOT-020)",
     )
     args = parser.parse_args()
 
@@ -760,6 +832,13 @@ def main() -> int:
             if mx_candidates:
                 mxbean_gt_by_case[case] = load_json(mx_candidates[0])
 
+    if args.include_vt_carrier:
+        raw_meta_by_case["vt_carrier"] = [inspect_raw_dump(p) for p in sorted(fixtures_dir.glob("vt_carrier*/dump1.txt"))]
+        report_names.append("vt_carrier")
+        mx_vt = sorted(fixtures_dir.glob("vt_carrier*/mxbean_ground_truth.json"))
+        if mx_vt:
+            mxbean_gt_by_case["vt_carrier"] = load_json(mx_vt[0])
+
     gt_candidates = sorted(fixtures_dir.glob("bt02*/ground_truth.json"))
     bt02_ground_truth = load_json(gt_candidates[0]) if gt_candidates else None
 
@@ -776,6 +855,7 @@ def main() -> int:
         args.expected_major,
         include_extended=args.include_extended,
         mxbean_gt_by_case=mxbean_gt_by_case,
+        include_vt_carrier=args.include_vt_carrier,
     )
     if errors:
         for e in errors:
@@ -789,6 +869,7 @@ def main() -> int:
         args.expected_major,
         include_extended=args.include_extended,
         mxbean_gt_by_case=mxbean_gt_by_case,
+        include_vt_carrier=args.include_vt_carrier,
     )
     if mut_failures:
         for f in mut_failures:
@@ -801,6 +882,8 @@ def main() -> int:
         if args.include_extended
         else "BT-01..BT-04 oracle"
     )
+    if args.include_vt_carrier:
+        scope += " + live vt_carrier negative control"
     print(
         f"[OK] Live HotSpot JDK {args.expected_major} platform-thread verification passed "
         f"({total_raw} raw dumps SHA-256/line_count/multiline-fidelity bound, {scope} + BT-02 per-worker ground truth, "
