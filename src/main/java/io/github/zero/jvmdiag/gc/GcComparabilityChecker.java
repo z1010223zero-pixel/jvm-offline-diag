@@ -64,6 +64,7 @@ final class GcComparabilityChecker {
             Window fallback = measure(logs, events, false, sum);
             if (fallback.ms() != null && (window.ms() == null || fallback.ratio() != null)) window = fallback;
         }
+        boolean duplicate = multi && window.ms() != null && duplicateSummary(events, window.source().equals("WALL_CLOCK"));
         boolean within = !multi || window.ms() == null || window.ms() <= minutes * 60000.0;
         String identityDetail = !bootEpochConsistent
                 ? "Paired wall-clock vs uptime boot-epoch drift " + Math.round(bootEpochDriftMs)
@@ -74,17 +75,19 @@ final class GcComparabilityChecker {
         String clockDetail = !bootEpochConsistent
                 ? "Paired wall-clock vs uptime boot-epoch drift " + Math.round(bootEpochDriftMs)
                   + "ms exceeds 2000ms tolerance (conservatively refused without claiming separate physical JVM proof)"
-                : "Input order and paired clock consistency within 2000ms tolerance";
+                : "Chronological file order on available clocks and paired clock consistency within 2000ms tolerance";
+        if (duplicate) clockDetail += ". Duplicate GC summary across rotations";
         var checks = List.of(
                 new Check("UNIQUE_INDEPENDENT_FILES", hashes.size() == logs.size(), "Distinct SHA-256 digests"),
                 new Check("UNIFIED_LOG_FORMAT", unified, "Unified GC decorators"),
                 new Check("SINGLE_G1_COLLECTOR", g1, collector),
                 new Check("PID_MATCH", identity, identityDetail),
-                new Check("TIMESTAMP_OR_UPTIME_MONOTONIC", ordered && bootEpochConsistent && window.ms() != null, clockDetail),
+                new Check("TIMESTAMP_OR_UPTIME_MONOTONIC", ordered && bootEpochConsistent && !duplicate && window.ms() != null,
+                        clockDetail),
                 new Check("NO_OVERLAPPING_STW_EVENTS", !window.overlap(), "Disjoint STW intervals"),
                 new Check("TIME_WINDOW_WITHIN_LIMIT", within, "Rotation limit in minutes " + minutes),
                 new Check("COMPLETE_GC_CYCLES", complete, "All starts closed"));
-        boolean incomparable = !identity || !ordered || !bootEpochConsistent || window.overlap() || !within ||
+        boolean incomparable = !identity || !ordered || !bootEpochConsistent || duplicate || window.overlap() || !within ||
                 multi && (hashes.size() != logs.size() || !unified || !g1 || !complete || window.ms() == null);
         var refusals = new ArrayList<Refusal>();
         if (!unified) refusals.add(new Refusal("UNSUPPORTED_LOG_FORMAT", "Expected Unified GC logging"));
@@ -106,6 +109,25 @@ final class GcComparabilityChecker {
                     ? "MISSING_TIMESTAMPS" : "INCOMPARABLE", null, window.overlap());
         }
         return new Result(comparison, window, refusals, sum);
+    }
+
+    private record EventKey(int id, ParsedGcLog.Type type) {}
+
+    private boolean duplicateSummary(List<Event> events, boolean wall) {
+        // Equal boundary timestamps are legal, but replayed summaries (including
+        // concurrent cycles and zero-duration pauses) need not overlap in STW time.
+        Map<EventKey, String> sources = new HashMap<>();
+        double previous = Double.NEGATIVE_INFINITY;
+        for (Event event : events) {
+            double end = event.end().value(wall);
+            if (end != previous) sources.clear();
+            previous = end;
+            var key = new EventKey(event.evidence().gcId(), event.type());
+            String source = event.evidence().sourceFileId();
+            String seen = sources.putIfAbsent(key, source);
+            if (seen != null && !seen.equals(source)) return true;
+        }
+        return false;
     }
 
     private String checksIdentity(boolean failed, boolean multi, boolean pid) {

@@ -3,6 +3,8 @@ package io.github.zero.jvmdiag.gc;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import java.nio.file.Files;
+import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GcComparabilityAndRefusalTest extends GcTestSupport {
@@ -64,9 +66,58 @@ class GcComparabilityAndRefusalTest extends GcTestSupport {
         assertEquals("EXPLICIT_PID_MATCH", analyze(one, two).comparability().identityProvenance());
         refused(analyze(one, two.replace("[100]", "[101]")), "INCOMPARABLE_LOGS");
         refused(analyze(a, a), "INCOMPARABLE_LOGS");
-        refused(analyze(b, a), "INCOMPARABLE_LOGS");
+        assertEquals(ok.summary().nonGcPauseTimeRatio(), analyze(b, a).summary().nonGcPauseTimeRatio());
         refused(analyze(a, b.replace("[4s]", "[2000s]")), "INCOMPARABLE_LOGS");
         refused(analyze(a, b.replace("[3s]", "[2.001s]")), "INCOMPARABLE_LOGS");
+    }
+
+    @Test void reverseRotationKeepsOriginalSourceIdsAndLineRanges() throws Exception {
+        var early = Files.writeString(dir.resolve("gc.log.0"), samples(MIXED, 10, 20));
+        var late = Files.writeString(dir.resolve("gc.log.1"), pause(3, MIXED, 30) + pause(4, MIXED, 40));
+        var r = new GcAnalyzer(mapper).analyze(List.of(late, early), GcAnalyzer.Options.defaults());
+        assertEquals("COMPARABLE", r.comparability().status());
+        assertEquals("3s", r.inputs().get(0).firstTimestamp());
+        assertEquals(1, r.signals().size());
+        var series = r.summary().series().get(0);
+        assertEquals(10, series.heapAfterMbFirst());
+        assertEquals(40, series.heapAfterMbLast());
+        assertEquals(List.of("ev-g2-2", "ev-g1-2"), series.sampleEvidenceIds());
+        var first = r.evidence().get("ev-g2-2");
+        assertEquals("g2", first.sourceFileId());
+        assertEquals(List.of(2, 2), first.rawLineRange());
+        assertEquals(1, first.gcId());
+    }
+
+    @Test void reportsWallClockGapInChronologicalOrder() throws Exception {
+        String a = pause(1, MIXED, 10).replace("[1s]", "[2026-12-31T12:00:00Z][100]");
+        String b = pause(2, MIXED, 20).replace("[2s]", "[2026-12-31T12:01:00Z][100]");
+        var r = analyze(b, a);
+        assertEquals("COMPARABLE", r.comparability().status());
+        assertEquals("WALL_CLOCK", r.summary().windowSource());
+        assertTrue(r.parseWarnings().stream().anyMatch(w -> w.contains("gap between g2 and g1")
+                && w.contains("60000.0 ms")));
+        refused(analyze(b.replace("[100]", "[1s][100]"), a.replace("[100]", "[2s][100]")),
+                "INCOMPARABLE_LOGS");
+    }
+
+    @Test void duplicateBoundaryEventCannotBeCountedTwice() throws Exception {
+        String a = samples(MIXED, 10, 20);
+        String b = pause(2, MIXED, 20) + pause(3, MIXED, 30);
+        var r = analyze(b, a);
+        refused(r, "INCOMPARABLE_LOGS");
+        assertTrue(r.comparability().checks().stream()
+                .anyMatch(c -> c.check().equals("NO_OVERLAPPING_STW_EVENTS") && !c.passed()));
+        assertTrue(r.summary().series().isEmpty());
+        assertNull(r.summary().nonGcPauseTimeRatio());
+        assertEquals(0, r.summary().stwPauseTotalMs());
+    }
+
+    @Test void duplicateConcurrentCycleIsRefusedEvenWithoutOverlappingPauses() throws Exception {
+        String cycle = "[2s][gc] GC(2) Concurrent Mark Cycle 10ms\n";
+        var r = analyze(HEADER + pause(1, MIXED, 10) + cycle, cycle + pause(3, MIXED, 30));
+        refused(r, "INCOMPARABLE_LOGS");
+        assertTrue(r.comparability().checks().stream().anyMatch(c -> !c.passed()
+                && c.detail().contains("Duplicate GC summary")));
     }
 
     @Test void rejectsPairedWallVsUptimeBootEpochDriftWithoutAndWithPidReuse() throws Exception {
