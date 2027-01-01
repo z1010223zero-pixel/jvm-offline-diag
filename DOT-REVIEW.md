@@ -326,3 +326,14 @@ DOT015/016 PARTIAL、DOT017 P1 OPEN、DOT018/019 P2 OPEN保持原验收（Bundle
 - **DOT-017 P1 OPEN**：本次跳过UNKNOWN输入的修复没有将已接纳输入的身份/时钟元数据绑定到实际分析字节；原同一快照验收仍待。**DOT-020 P1 OPEN**：JstackParser:153–154,262–275,297–300,380–387 的宽泛匹配及排除逻辑仍在，NUL检查与原平台线程结构性正控无关。DOT015/016 PARTIAL、DOT018/019 P2 OPEN 均未获得新的对应验收。DOT001–014限定VERIFIED，#1–7 CLOSED。
 
 仅维护独立审计文档；未执行项目代码、触发CI、改main、Issue或release。Phase1真实Agent及Phase2/3独立整体验收仍未完成。
+
+
+## 审核记录 030 · 2027-01-01（UTC+8） — Lock graph and bundle correlation matrices
+
+审核对象：main `8e1efcd738369538eeedcb77d85a80e07faba8d0`（相对029向前4、落后0，4文件）。独立模型 GPT-6.2 Astra Ultra。[CI 53116007247](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53116007247) JDK17 job164480303071/JDK21 job164480302829 各220/220，零失败/错误/跳过；新增 JstackEdgeAndLockGraphMatrixTest 18/18、BundleCrossCorrelationMatrixTest 12/12。JDK21平台线程包18391849579/14963B SHA256 a0428b6c8a163cfaa7e4e96ca89cc3a21012ac4f6ffadd55489b73720d9ea43f（metadata/log，未解包）。发布v0.2.0 tag和已有资产摘要不变，不含该轮变更。
+
+- LockAnalyzer:41–52,411–419 对正向JUC独占获取方法精确匹配（去模块前缀和源码位置），不再仅按短子串确认。MatrixTest:88–131 合成3/4节点混合监视器和ReentrantLock环、footer去重、应用同名/共享获取负控和模块化interruptible正控通过；:134–185 饥饿/活锁不确认为死锁、池名/状态统计、1100帧及预算裁剪；原真实冻结JDK17与CI动态平台线程证据保持。新矩阵非现场独立采集，不能宣称任意JUC/AQS状态都覆盖。
+- BundleAnalyzer:14–16,90–114 使用Java标识符规则支持Unicode类名。BundleCrossCorrelationMatrixTest:76–158 的不同偏移/无区时钟、30分钟与超1ms、合成轮转/多报告、精确关联ID及UTF-8整报告裁剪通过；不是实际捕获的同一JVM身份认证，亦未解决DOT017/018/019。
+- **DOT-023 P2 OPEN — symmetric structural acquisition-frame classification.** LockAnalyzer:396–419 的正向匹配已精确化，但:404–409的排除仍按整帧子串，其中应用层正常调用者的命名可能导致:244–253丢失实际独占等待边。以新增无footer混合锁环正控为基础，保持实际JDK锁获取、拥有者、等待对象和状态不变，仅改变其下方普通业务调用者名称（在前10帧内），独立验证不会因名称相似而消失。按结构识别真实JDK条件等待/超时方法，保留真实排除负控，并测试混合3/4节点环。静态可达漏判边界，未执行该反例或观察实际生产误诊；为原有排除逻辑的残余问题，不归因为本轮新引入的回归。
+
+DOT015/016 PARTIAL、DOT017/020 P1 OPEN、DOT018/019/022 P2 OPEN（具体相关逻辑未修改，Unicode匹配/锁获取正向匹配不等于关闭原门槛）。DOT021与DOT001–014保持限定VERIFIED，#1–7 CLOSED。真实Agent仍AUTHOR-RUN/PARTIAL，Phase2/3未完成独立整体验收。仅维护审计文档，未执行项目代码、触发CI或改main/Issue/release。
