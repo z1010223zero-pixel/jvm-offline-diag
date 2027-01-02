@@ -1,5 +1,6 @@
 package io.github.zero.jvmdiag;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.zero.jvmdiag.gc.GcAnalyzer;
 import io.github.zero.jvmdiag.gc.GcLogParser;
@@ -10,7 +11,10 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -33,9 +37,27 @@ class GcAnomalyAndPercentileMatrixTest {
         return analyzer.analyze(List.of(files), options);
     }
 
+    private JsonNode runGcCli(Path... files) throws Exception {
+        String[] args = new String[files.length + 1];
+        args[0] = "gc";
+        for (int i = 0; i < files.length; i++) args[i + 1] = files[i].toString();
+        var out = new ByteArrayOutputStream();
+        var err = new ByteArrayOutputStream();
+        int exit = Main.run(args, new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8));
+        assertEquals(0, exit, err.toString(StandardCharsets.UTF_8));
+        assertEquals("", err.toString(StandardCharsets.UTF_8));
+        return mapper.readTree(out.toByteArray());
+    }
+
     private static String young(String time, int id, int after, int duration) {
         return "[" + time + "][info][gc] GC(" + id + ") Pause Young (Normal) 64M->"
                 + after + "M(256M) " + duration + "ms\n";
+    }
+
+    private static String youngRaw(String time, int id, int after, String durationMs) {
+        return "[" + time + "][info][gc] GC(" + id + ") Pause Young (Normal) 64M->"
+                + after + "M(256M) " + durationMs + "ms\n";
     }
 
     @ParameterizedTest
@@ -98,6 +120,56 @@ class GcAnomalyAndPercentileMatrixTest {
         assertEquals(1, s.pauseMsP95());
         assertEquals(1, s.pauseShareOfWindow());
         assertEquals(2, s.sampleEvidenceIds().size());
+    }
+
+    @Test void fractionalAbuttingPausesAvoidBinaryFloatWindowOverflowViaCli() throws Exception {
+        // DOT-027 exact counterexample: 60.000s (0.100ms) and 60.001s (1.000ms) abut exactly at 60000.000ms.
+        // In IEEE-754 double, 60001.0 - (60000.0 - 0.1) == 1.0999999999985448 < 1.1, which falsely overflowed.
+        Path file = log(HEADER
+                + youngRaw("60.000s", 1, 32, "0.100")
+                + youngRaw("60.001s", 2, 32, "1.000"));
+        JsonNode root = runGcCli(file);
+        assertEquals("SINGLE_FILE", root.at("/comparability/status").asText());
+        assertTrue(root.at("/comparability/checks").toString().contains("\"NO_OVERLAPPING_STW_EVENTS\",\"passed\":true"));
+        assertEquals("VALID", root.at("/summary/window_status").asText());
+        assertEquals("UPTIME", root.at("/summary/window_source").asText());
+        assertEquals(1.1, root.at("/summary/observation_window_ms").asDouble(), 1e-12);
+        assertEquals(1.1, root.at("/summary/stw_pause_total_ms").asDouble(), 1e-12);
+        assertEquals(0.0, root.at("/summary/non_gc_pause_time_ratio").asDouble(), 1e-12);
+        assertEquals(1, root.at("/summary/series").size());
+        assertEquals(1.0, root.at("/summary/series/0/pause_share_of_window").asDouble(), 1e-12);
+        // Only the growth-eligibility insufficiency refusal (<4 samples) may appear; never window overflow or overlap.
+        for (JsonNode r : root.path("refusals")) {
+            assertNotEquals("INCOMPARABLE_LOGS", r.path("code").asText());
+            assertFalse(r.path("missing_inputs").toString().contains("INVALID_WINDOW_OVERFLOW"), r.toString());
+        }
+    }
+
+    @Test void fractionalPositiveGapComputesExactNonGcRatioViaCli() throws Exception {
+        // Pause 1: [59999.900, 60000.000] (0.100ms), Pause 2: [60000.100, 60001.000] (0.900ms) -> 0.100ms gap.
+        Path file = log(HEADER
+                + youngRaw("60.000s", 1, 32, "0.100")
+                + youngRaw("60.001s", 2, 32, "0.900"));
+        JsonNode root = runGcCli(file);
+        assertEquals("SINGLE_FILE", root.at("/comparability/status").asText());
+        assertEquals("VALID", root.at("/summary/window_status").asText());
+        assertEquals(1.1, root.at("/summary/observation_window_ms").asDouble(), 1e-12);
+        assertEquals(1.0, root.at("/summary/stw_pause_total_ms").asDouble(), 1e-12);
+        assertEquals(0.1 / 1.1, root.at("/summary/non_gc_pause_time_ratio").asDouble(), 1e-12);
+        assertEquals(1.0 / 1.1, root.at("/summary/series/0/pause_share_of_window").asDouble(), 1e-12);
+    }
+
+    @Test void fractionalTrueMicroOverlapIsRejectedWithoutLooseToleranceViaCli() throws Exception {
+        // Pause 1: [59999.900, 60000.000] (0.100ms), Pause 2: [59999.999, 60001.000] (1.001ms) -> true 0.001ms overlap.
+        Path file = log(HEADER
+                + youngRaw("60.000s", 1, 32, "0.100")
+                + youngRaw("60.001s", 2, 32, "1.001"));
+        JsonNode root = runGcCli(file);
+        assertEquals("INCOMPARABLE", root.at("/comparability/status").asText());
+        assertTrue(root.at("/comparability/checks").toString().contains("\"NO_OVERLAPPING_STW_EVENTS\",\"passed\":false"));
+        assertTrue(root.path("refusals").toString().contains("INCOMPARABLE_LOGS"), root.path("refusals").toString());
+        assertTrue(root.at("/summary/non_gc_pause_time_ratio").isNull());
+        assertTrue(root.at("/summary/series").isEmpty());
     }
 
     @Test void phasesStaySeparateEvenWhenRemarkAndCleanupShareAnId() throws IOException {

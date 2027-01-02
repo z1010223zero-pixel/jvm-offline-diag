@@ -6,6 +6,7 @@ import io.github.zero.jvmdiag.model.ParsedGcLog.*;
 import io.github.zero.jvmdiag.redact.Redactor;
 
 import java.io.*;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.*;
@@ -133,6 +134,7 @@ public final class GcLogParser {
         boolean unified, legacy, reversed, conflict, corrupt, numericLayoutAmbiguous, singleNumericWarned;
         String version, pairedPid, firstRaw, lastRaw;
         Double firstWall, lastWall, firstUp, lastUp, minBootEpochMs, maxBootEpochMs;
+        BigDecimal firstWallExact, lastWallExact, firstUpExact, lastUpExact;
         EvidenceItem banner;
 
         State(String id, boolean redact, NumericDecoratorLayout layout) {
@@ -162,6 +164,7 @@ public final class GcLogParser {
             int pos = 0;
             String tags = null, level = null, wallText = null, upText = null;
             Double wall = null, up = null;
+            BigDecimal wallExact = null, upExact = null;
             List<String> numericTokens = null;
             while (d.region(pos, raw.length()).lookingAt()) {
                 pos = d.end();
@@ -170,7 +173,9 @@ public final class GcLogParser {
                 else if (v.equals("gc") || v.startsWith("gc,")) tags = v;
                 else if (v.length() > 10 && v.charAt(4) == '-') {
                     try {
-                        wall = (double) Instant.from(OffsetDateTime.parse(v.replaceFirst("([+-]\\d\\d)(\\d\\d)$", "$1:$2"))).toEpochMilli();
+                        long epochMs = Instant.from(OffsetDateTime.parse(v.replaceFirst("([+-]\\d\\d)(\\d\\d)$", "$1:$2"))).toEpochMilli();
+                        wallExact = BigDecimal.valueOf(epochMs);
+                        wall = (double) epochMs;
                         wallText = v;
                     } catch (DateTimeException ex) {
                         warn("Malformed wall clock");
@@ -180,17 +185,21 @@ public final class GcLogParser {
                     reversed = true;
                     warn("Negative JVM uptime");
                 } else if (MILLIS.matcher(v).matches()) {
-                    double ms = Double.parseDouble(v.substring(0, v.length() - 2));
+                    BigDecimal msExact = new BigDecimal(v.substring(0, v.length() - 2));
+                    double ms = msExact.doubleValue();
                     if (ms >= 1e11) {
+                        wallExact = msExact;
                         wall = ms;
                         wallText = v;
                     } else {
+                        upExact = msExact;
                         up = ms;
                         upText = v;
                     }
                 } else if (SECONDS.matcher(v).matches()) {
-                    // Scale before rounding so 1.001s is exactly 1001ms at adjacent pause boundaries.
-                    up = Double.parseDouble(v.substring(0, v.length() - 1) + "e3");
+                    // Exact decimal scaling so fractional seconds/durations never drift at pause boundaries.
+                    upExact = new BigDecimal(v.substring(0, v.length() - 1)).movePointRight(3);
+                    up = upExact.doubleValue();
                     upText = v;
                 } else if (NUMERIC_DECORATOR.matcher(v).matches()) {
                     if (numericTokens == null) numericTokens = new ArrayList<>(2);
@@ -210,14 +219,16 @@ public final class GcLogParser {
             if (numericTokens != null) {
                 recordNumericDecorators(numericTokens);
             }
-            if (wall != null) {
-                if (firstWall == null) firstWall = wall;
-                if (lastWall != null && wall < lastWall) reversed = true;
+            if (wallExact != null) {
+                if (firstWallExact == null) { firstWallExact = wallExact; firstWall = wall; }
+                if (lastWallExact != null && wallExact.compareTo(lastWallExact) < 0) reversed = true;
+                lastWallExact = wallExact;
                 lastWall = wall;
             }
-            if (up != null) {
-                if (firstUp == null) firstUp = up;
-                if (lastUp != null && up < lastUp) reversed = true;
+            if (upExact != null) {
+                if (firstUpExact == null) { firstUpExact = upExact; firstUp = up; }
+                if (lastUpExact != null && upExact.compareTo(lastUpExact) < 0) reversed = true;
+                lastUpExact = upExact;
                 lastUp = up;
             }
             if (wall != null && up != null) {
@@ -225,7 +236,7 @@ public final class GcLogParser {
                 minBootEpochMs = minBootEpochMs == null ? bootEpoch : Math.min(minBootEpochMs, bootEpoch);
                 maxBootEpochMs = maxBootEpochMs == null ? bootEpoch : Math.max(maxBootEpochMs, bootEpoch);
             }
-            Time t = new Time(wall, up, wallText != null ? wallText : upText);
+            Time t = new Time(wall, up, wallText != null ? wallText : upText, wallExact, upExact);
             if (t.raw() != null) {
                 if (firstRaw == null) firstRaw = t.raw();
                 lastRaw = t.raw();
@@ -365,7 +376,8 @@ public final class GcLogParser {
                 earlier.addAll(markers);
                 markers = earlier;
             }
-            events.add(new Event(type, start == null ? null : start.start(), t, Double.parseDouble(duration.group(1)),
+            BigDecimal durationExact = new BigDecimal(duration.group(1));
+            events.add(new Event(type, start == null ? null : start.start(), t, durationExact.doubleValue(), durationExact,
                     hasHeap ? mb(heap.group(1)) : null, hasHeap ? mb(heap.group(2)) : null,
                     hasHeap ? mb(heap.group(3)) : null, Redactor.redact(cause, redact),
                     start == null ? Map.of() : start.deltas(), markers,
@@ -406,9 +418,10 @@ public final class GcLogParser {
                 }
             }
             var input = new InputFileMeta(id, hash, format, collector, provenance, firstRaw, lastRaw, resolvedPid, line, bytes);
-            return new ParsedGcLog(input, events, incomplete, warnings, new Time(firstWall, firstUp, firstRaw),
-                    new Time(lastWall, lastUp, lastRaw), reversed, conflict, version, banner,
-                    minBootEpochMs, maxBootEpochMs);
+            return new ParsedGcLog(input, events, incomplete, warnings,
+                    new Time(firstWall, firstUp, firstRaw, firstWallExact, firstUpExact),
+                    new Time(lastWall, lastUp, lastRaw, lastWallExact, lastUpExact),
+                    reversed, conflict, version, banner, minBootEpochMs, maxBootEpochMs);
         }
     }
 }

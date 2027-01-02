@@ -4,6 +4,8 @@ import io.github.zero.jvmdiag.model.GcReport;
 import io.github.zero.jvmdiag.model.GcReport.*;
 import io.github.zero.jvmdiag.model.ParsedGcLog;
 import io.github.zero.jvmdiag.model.ParsedGcLog.*;
+import java.math.BigDecimal;
+import java.math.MathContext;
 import java.util.*;
 
 final class GcSeriesAnalyzer {
@@ -16,12 +18,12 @@ final class GcSeriesAnalyzer {
         // Assign IDs in CLI order, then order whole files on a shared clock. Never
         // sort individual lines or events: reversals within a file must still fail.
         var inputs = logs.stream().map(ParsedGcLog::input).toList();
-        boolean wall = logs.stream().allMatch(l -> l.first().wall() != null);
-        boolean uptime = logs.stream().allMatch(l -> l.first().uptime() != null);
+        boolean wall = logs.stream().allMatch(l -> l.first().wallExact() != null);
+        boolean uptime = logs.stream().allMatch(l -> l.first().uptimeExact() != null);
         if (logs.size() > 1 && (wall || uptime)) {
-            Comparator<ParsedGcLog> order = Comparator.comparing(l -> l.first().value(wall));
-            if (wall && uptime) order = order.thenComparing(l -> l.first().uptime());
-            logs = logs.stream().sorted(order.thenComparing(l -> l.last().value(wall))
+            Comparator<ParsedGcLog> order = Comparator.comparing(l -> l.first().valueExact(wall));
+            if (wall && uptime) order = order.thenComparing(l -> l.first().uptimeExact());
+            logs = logs.stream().sorted(order.thenComparing(l -> l.last().valueExact(wall))
                     .thenComparing(l -> l.input().fileHashSha256())).toList();
         }
         var warnings = new ArrayList<String>();
@@ -30,9 +32,9 @@ final class GcSeriesAnalyzer {
             warnings.addAll(current.warnings());
             if (i == 0 || !(wall || uptime)) continue;
             var previous = logs.get(i - 1);
-            double gap = current.first().value(wall) - previous.last().value(wall);
-            if (gap > 0) warnings.add("Timestamp gap between " + previous.input().sourceFileId()
-                    + " and " + current.input().sourceFileId() + " (" + gap + " ms, "
+            BigDecimal gap = current.first().valueExact(wall).subtract(previous.last().valueExact(wall));
+            if (gap.signum() > 0) warnings.add("Timestamp gap between " + previous.input().sourceFileId()
+                    + " and " + current.input().sourceFileId() + " (" + gap.doubleValue() + " ms, "
                     + (wall ? "wall clock" : "uptime") + "); missing events cannot be inferred.");
         }
         var events = logs.stream().flatMap(l -> l.events().stream()).toList();
@@ -111,8 +113,13 @@ final class GcSeriesAnalyzer {
         var samples = n == 1 ? List.of(pin(first.evidence())) : List.of(pin(first.evidence()), pin(last.evidence()));
         boolean stw = first.type().stw();
         double[] times = group.stream().mapToDouble(Event::duration).sorted().toArray();
-        Double total = stw ? Arrays.stream(times).sum() : null;
-        Double share = stw && window.ratio() != null ? total / window.ms() : null;
+        BigDecimal totalExact = stw
+                ? group.stream().map(Event::durationExact).reduce(BigDecimal.ZERO, BigDecimal::add)
+                : null;
+        Double total = totalExact == null ? null : totalExact.doubleValue();
+        Double share = stw && window.ratio() != null && window.exactMs() != null && window.exactMs().signum() > 0
+                ? totalExact.divide(window.exactMs(), MathContext.DECIMAL128).doubleValue()
+                : null;
         return new Series("G1", first.type().name(), stw, n, stw ? times[0] : null,
                 stw ? times[(n - 1) / 2] : null, stw ? times[(int) Math.ceil(n * 0.95) - 1] : null,
                 stw ? times[n - 1] : null, total, first.after(), last.after(),

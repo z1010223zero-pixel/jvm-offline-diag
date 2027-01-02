@@ -1,5 +1,6 @@
 package io.github.zero.jvmdiag.model;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import io.github.zero.jvmdiag.model.GcReport.*;
@@ -8,8 +9,16 @@ public record ParsedGcLog(InputFileMeta input, List<Event> events, List<Evidence
                           List<String> warnings, Time first, Time last, boolean reversed,
                           boolean identityConflict, String version, EvidenceItem banner,
                           Double minBootEpochMs, Double maxBootEpochMs) {
-    public record Time(Double wall, Double uptime, String raw) {
+    public record Time(Double wall, Double uptime, String raw, BigDecimal wallExact, BigDecimal uptimeExact) {
+        public Time(Double wall, Double uptime, String raw) {
+            this(wall, uptime, raw,
+                    wall == null ? null : BigDecimal.valueOf(wall),
+                    uptime == null ? null : BigDecimal.valueOf(uptime));
+        }
+
         public Double value(boolean wallClock) { return wallClock ? wall : uptime; }
+
+        public BigDecimal valueExact(boolean wallClock) { return wallClock ? wallExact : uptimeExact; }
     }
 
     public enum Type {
@@ -20,14 +29,26 @@ public record ParsedGcLog(InputFileMeta input, List<Event> events, List<Evidence
 
     public record Delta(double before, double after) {}
 
-    public record Event(Type type, Time start, Time end, double duration, Double before, Double after,
-                        Double capacity, String cause, Map<String, Delta> deltas, List<EvidenceItem> markers,
-                        EvidenceItem evidence) {
-        public Double startMs(boolean wallClock) {
-            Double finish = end.value(wallClock);
-            if (start != null) return start.value(wallClock);
+    public record Event(Type type, Time start, Time end, double duration, BigDecimal durationExact,
+                        Double before, Double after, Double capacity, String cause,
+                        Map<String, Delta> deltas, List<EvidenceItem> markers, EvidenceItem evidence) {
+        public Event(Type type, Time start, Time end, double duration, Double before, Double after,
+                     Double capacity, String cause, Map<String, Delta> deltas, List<EvidenceItem> markers,
+                     EvidenceItem evidence) {
+            this(type, start, end, duration, BigDecimal.valueOf(duration), before, after, capacity,
+                    cause, deltas, markers, evidence);
+        }
+
+        public BigDecimal startMsExact(boolean wallClock) {
+            if (start != null) return start.valueExact(wallClock);
+            BigDecimal finish = end.valueExact(wallClock);
             if (finish == null) return null;
-            return finish - duration;
+            return finish.subtract(durationExact);
+        }
+
+        public Double startMs(boolean wallClock) {
+            BigDecimal exact = startMsExact(wallClock);
+            return exact == null ? null : exact.doubleValue();
         }
     }
 }
