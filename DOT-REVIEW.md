@@ -477,3 +477,14 @@ DOT001–025原状态除上述三项限定通过外不变，#1–7维持限定�
 - DOT028 tracker同步，DOT001–028原范围限定VERIFIED，#1–7维持结案。ROADMAP明确Phase2/3已实现但待独立验收，真实Coding Agent仍PARTIAL；旧v0.2.0 tag/资产摘要未变。
 
 仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
+
+
+## 审核记录 043 · 2027-01-02（UTC+8） — Bundle edge matrix and correlation boundaries
+
+审核对象：main `085c4cf2e9cf5cb3de21256f27c6f9e3bfa93561`（相对042向前3、落后0，5文件）。独立模型 GPT-6.2 Astra Ultra。[CI53254979337](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53254979337) JDK17 job164920656603、JDK21 job164920656095各553/553，零失败/错误/跳过；BundlePrunerAndValidatorEdgeMatrixTest各33/33、RedactorCrossSubcommandAndCliContractTest各64/64。JDK17 9输入/12负控，JDK21 13输入（含1派生）/20负控及真实VT carrier控制通过。artifact18447712871/17251B SHA256 97864d5c84db6ce4154da7f369863e8ca22535512ac5a20dd71a1e37db273829（元数据、日志，未解包）。
+
+- BundleAnalyzer:123–147 排除空方法后缀；BundleSemanticValidator:14–46,91–107 约束compact报告类型、整数预算、pruned_sections、拒绝码及实际证据所属报告。BundlePrunerAndValidatorEdgeMatrixTest:20–45覆盖15种非空子类型组合，:60–85四个时间边界/三个叶反例及非因果控制，:88–93合成脱敏；:101–124三种预算/重复输出，:126–143五个等字节变异及拒绝子报告链接负控。限定本次合成输入及内部验证，不代表通用防篡改或真实生产诊断。
+- **DOT-030 P2 OPEN — Shared-profile class classification.** README:112 将SHARED_PROFILE_CLASS定义为匹配Java叶类；FoldedStacks:23–37接受任意非空叶，BundleAnalyzer:133–143只排除空后缀，故同源同时间的合成直方图类 `app.Widget` 与 folded `app.Widget.[unknown] 9` 仍会提升为SHARED_PROFILE_CLASS（非Java方法叶）。建议仅在相关性增强时校验受支持的Java叶格式，未知格式仍正常解析但使用ARTIFACT_SET，并增加合法run、明确支持的修饰方法和未知后缀对照；Validator:94–105复用同一判定，不构成独立反例。源码推导，未执行该新增CLI用例；并非观察到真实误诊或泄漏。
+- DOT029仍OPEN，GC生产代码无修改；001–028原范围限定VERIFIED，#1–7维持结案。其他作者自建Issue未修改。真实Coding Agent及Phase2/3独立验收仍PARTIAL；旧v0.2.0 tag/发布资产摘要未变。
+
+仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
