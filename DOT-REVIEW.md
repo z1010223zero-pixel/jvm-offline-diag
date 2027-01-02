@@ -533,3 +533,16 @@ DOT001–025原状态除上述三项限定通过外不变，#1–7维持限定�
 - DOT001–031原门槛仍限定VERIFIED，#1–7维持结案；独立真实Coding Agent及Phase2/3整体验收仍PARTIAL。旧v0.2.0 tag及发布资产摘要不变。
 
 仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
+
+
+## 审核记录 048 · 2027-01-02（UTC+8） — GC marker identity and report invariants
+
+审核对象：main `35503df9594901d1456cd52c49a18883df513d97`（相对047向前4、落后0，12文件）。独立模型 GPT-6.2 Astra Ultra。[CI53286771042](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53286771042) JDK17/job165021903682、JDK21/job165021903421 各620/620，零失败/错误/跳过；CrossDomainComparabilityAndValidatorFuzzTest 14/14、GcLogParserAdversarialFuzzTest 7/7。JDK21 evidence artifact18461397312/17278B SHA256 0e22f9d6b0e872f06793902819d6e1e6cb219b98fa4eced626aebdae53d38d0c（元数据未独立解包）。原v0.2.0发布tag和资产不变。
+
+- **DOT032 P2 VERIFIED（原范围）**：ParsedGcLog:30–35、GcLogParser:424–432、GcSeriesAnalyzer:62–65 将已解析marker类型从显示文本解耦。GcLogParserAdversarialFuzzTest:74–101 对in-pause两种marker与pending一种marker，开启/关闭脱敏时类别相同、验证器通过且指定合成标记缺失。作者tracker描述的额外打包CLI是作者回执，不是本轮CI独立新增实际步骤；不能泛化到任意脱敏内容（见DOT033）。
+- **DOT033 P1 OPEN / #1 REOPENED**：新GC显示处理需保持完整报告安全边界，不得因字段分段缩窄原保护范围。保留既有jstack有限通过结论及DOT032类型修复，要求完全合成无秘密的完整和紧凑报告、关闭/开启脱敏标记到达对照、端到端打包CLI与物理行锚点回归。已补充[原Issue#1](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/1#issuecomment-8305470541)并重新打开；只追踪同一问题，不另立Issue。源码确认防御边界回归，未观察实际数据泄露；敏感细节不在公共档案展开。
+- **DOT034 P2 OPEN**：GcSemanticValidator:77–85,105–106,252–268 当前仅在series非空时核对分组事件总数。对正常可分析的统一G1可比样本（完整事件2、不完整0）保留其他字段而清空series，缺少相应正向约束；GcSeriesAnalyzer:49–59,75–82 会产生分组，GcBudgetPruner:22–41不会仅删全部分组。增加正常可分析且完整事件非零→分组非空及总数一致约束，保留合法不可比/受限/不完整或预算压缩拒答；CrossDomain:126–166 增加清空整组负控。目前是静态校验能力缺口，未观察实际CLI生成该错误报告。
+- ComparabilityChecker:315–346规范化十六进制大小写/前导零及无符号十进制nid；CrossDomain:75–86两个等值重复拒绝；GcComparabilityChecker:75–90改进冲突/时钟说明。CrossDomain:126–166 部分字段缺失、null、失败检查、计数变异，以及:169–191极值/部分profile行的有限拒绝证据，非任意报告真实性证明。
+- DOT001–032既定已验范围继续有效，#2–7 CLOSED；#1新GC边界重开。真实Coding Agent和独立Phase2/3整体仍PARTIAL。
+
+仅维护审计文档及已授权旧Issue，未执行项目、触发CI、改main/release。
