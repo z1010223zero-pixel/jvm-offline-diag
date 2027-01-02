@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- GC growth checks now compare decimal heap endpoints so an increase from 80.2 MB to 96.24 MB meets the inclusive 20% threshold.
+- GC semantic validation rejects non-finite or negative window, pause, heap and growth metrics, and pause shares above one.
 - All five commands reject conflicting `--redact` and `--no-redact` options in either order with exit code 2. Previously, the last flag could disable masking.
 - Redaction now covers the query after a bracketed IPv6 host in a JDBC URL and masks standalone `bearer` query parameters.
 - Thread dump parsing closes the previous thread at an unrecognized, unindented header (`fd75437`).
@@ -14,6 +16,7 @@
 
 ### Tests
 
+- Added GC edge cases for reversed timestamps, single events, zero pauses, concurrent cycles, collector combinations, fractional timing, large heap deltas and deterministic UTF-8 byte budgets.
 - Added CLI coverage for unusual paths, malformed files, conflicting options and output budgets across all five commands. Added redaction checks that preserve JVM object addresses and thread IDs.
 
 ## [0.2.0]

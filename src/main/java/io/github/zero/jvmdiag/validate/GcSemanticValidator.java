@@ -55,7 +55,7 @@ public final class GcSemanticValidator {
         for (var s : r.signals()) {
             refs(r, s.evidenceIds(), true, errors);
             if (!"SUSPECTED_SUSTAINED_GROWTH_REQUIRES_VERIFICATION".equals(s.code())
-                    || !Boolean.FALSE.equals(s.details().get("leak_confirmed"))) {
+                    || s.details() == null || !Boolean.FALSE.equals(s.details().get("leak_confirmed"))) {
                 errors.add("Invalid growth signal");
             } else {
                 checkSignalBinding(r, s, errors);
@@ -65,6 +65,14 @@ public final class GcSemanticValidator {
             var types = new HashSet<String>();
             for (var series : r.summary().series()) {
                 refs(r, series.sampleEvidenceIds(), false, errors);
+                if (invalid(series.pauseMsMin()) || invalid(series.pauseMsP50()) || invalid(series.pauseMsP95())
+                        || invalid(series.pauseMsMax()) || invalid(series.pauseMsTotal())
+                        || invalid(series.heapAfterMbFirst()) || invalid(series.heapAfterMbLast())
+                        || invalid(series.heapAfterMbMax()) || invalid(series.heapCapacityMbMax())
+                        || invalid(series.observationWindowMs()) || invalid(series.pauseShareOfWindow())
+                        || series.pauseShareOfWindow() != null && (series.pauseShareOfWindow() > 1
+                            || !series.isStwPause() || r.summary().nonGcPauseTimeRatio() == null))
+                    errors.add("Invalid GC series metric");
                 if (!"G1".equals(series.collector()) || !types.add(series.gcEventType()))
                     errors.add("Invalid or duplicate GC series");
                 else if (series.sampleEvidenceIds() != null) {
@@ -77,6 +85,8 @@ public final class GcSemanticValidator {
             }
             Double ratio = r.summary().nonGcPauseTimeRatio();
             Double window = r.summary().observationWindowMs();
+            if (invalid(window) || invalid(r.summary().stwPauseTotalMs()))
+                errors.add("Invalid GC window or pause total");
             if (ratio != null && (!Double.isFinite(ratio) || ratio < 0 || ratio > 1 || window == null
                     || window <= 0 || r.summary().completeEvents() == 1 || r.summary().incompleteEvents() > 0))
                 errors.add("Unverifiable window ratio");
@@ -105,6 +115,10 @@ public final class GcSemanticValidator {
             errors.add("GC serialization failed");
         }
         return errors;
+    }
+
+    private static boolean invalid(Double value) {
+        return value != null && (!Double.isFinite(value) || value < 0);
     }
 
     private static Integer exactNonNegativeInt(Object raw) {
@@ -155,7 +169,13 @@ public final class GcSemanticValidator {
     }
 
     private static void checkSignalBinding(GcReport r, Finding s, List<String> errors) {
-        Object rawType = s.details() == null ? null : s.details().get("gc_event_type");
+        for (String key : List.of("first_heap_after_mb", "last_heap_after_mb", "delta_mb", "delta_pct",
+                "monotonic_step_ratio")) {
+            if (!(s.details().get(key) instanceof Number n) || invalid(n.doubleValue())
+                    || key.equals("monotonic_step_ratio") && n.doubleValue() > 1)
+                errors.add("Invalid growth metric " + key);
+        }
+        Object rawType = s.details().get("gc_event_type");
         if (!(rawType instanceof String expectedType) || expectedType.isBlank()) {
             errors.add("Growth signal missing gc_event_type");
             return;
