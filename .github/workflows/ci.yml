@@ -107,6 +107,27 @@ jobs:
           assert any(r['code'] == 'INCOMPARABLE_LOGS' for r in ov['refusals'])
           assert ov['summary']['non_gc_pause_time_ratio'] is None
           EOF
+          # External shaded-JAR process verification for exact byte-precision GC thresholds (DOT-029).
+          mkdir -p /tmp/diag-out-gc-dot029
+          cat > /tmp/diag-out-gc-dot029/hit.log << 'EOF'
+          [0s][info][gc] Using G1
+          [1s][gc] GC(1) Pause Young (Mixed) (G1 Evacuation Pause) 125M->100000025B(128M) 2.5ms
+          [2s][gc] GC(2) Pause Young (Mixed) (G1 Evacuation Pause) 125M->101M(128M) 2.5ms
+          [3s][gc] GC(3) Pause Young (Mixed) (G1 Evacuation Pause) 125M->106M(128M) 2.5ms
+          [4s][gc] GC(4) Pause Young (Mixed) (G1 Evacuation Pause) 125M->120000030B(128M) 2.5ms
+          EOF
+          sed 's/120000030B/120000029B/' /tmp/diag-out-gc-dot029/hit.log > /tmp/diag-out-gc-dot029/miss.log
+          java -jar "$JAR" gc /tmp/diag-out-gc-dot029/hit.log > /tmp/diag-out-gc-dot029/hit.json
+          java -jar "$JAR" gc /tmp/diag-out-gc-dot029/miss.log > /tmp/diag-out-gc-dot029/miss.json
+          python3 scripts/validate_schema.py schemas/gc-report-v1.json /tmp/diag-out-gc-dot029/*.json
+          python3 - << 'EOF'
+          import json, math
+          hit = json.load(open('/tmp/diag-out-gc-dot029/hit.json'))
+          miss = json.load(open('/tmp/diag-out-gc-dot029/miss.json'))
+          assert len(hit['signals']) == 1, hit['signals']
+          assert math.isclose(hit['signals'][0]['details']['delta_pct'], 20.0, abs_tol=1e-12), hit['signals'][0]
+          assert miss['signals'] == [], miss['signals']
+          EOF
 
       - name: Validate folded stacks and shallow histograms against Phase 3 schemas
         run: |
@@ -133,6 +154,25 @@ jobs:
             "${cli[@]}" --max-lines 1 > "$dir/limit.json"
             python3 scripts/validate_schema.py "schemas/$kind-report-v1.json" "$dir"/*.json
           done
+          # External shaded-JAR process verification for empty-segment array descriptors (DOT-031).
+          JAR="$(ls target/jvm-offline-diag-*.jar | grep -v original | head -n 1)"
+          mkdir -p /tmp/diag-out-histo-dot031
+          printf ' num     #instances         #bytes  class name (module)\n-------------------------------------------------------\n   1:             1              8  [Lpkg..Widget;\nTotal             1              8\n' > /tmp/diag-out-histo-dot031/bad.txt
+          printf ' num     #instances         #bytes  class name (module)\n-------------------------------------------------------\n   1:            10            160  com.example.Alpha\n   2:             1              8  [Lpkg..Widget;\nTotal            11            168\n' > /tmp/diag-out-histo-dot031/beyond-top.txt
+          printf ' num     #instances         #bytes  class name (module)\n-------------------------------------------------------\n   1:             2             32  [Lpkg.Widget;\n   2:             1             16  [[Lpkg.Work$$Lambda$13/0x0000000800ab1234;\nTotal             3             48\n' > /tmp/diag-out-histo-dot031/valid.txt
+          java -jar "$JAR" histo /tmp/diag-out-histo-dot031/bad.txt > /tmp/diag-out-histo-dot031/bad.json
+          java -jar "$JAR" histo /tmp/diag-out-histo-dot031/beyond-top.txt --top 1 > /tmp/diag-out-histo-dot031/beyond-top.json
+          java -jar "$JAR" histo /tmp/diag-out-histo-dot031/valid.txt > /tmp/diag-out-histo-dot031/valid.json
+          python3 scripts/validate_schema.py schemas/histo-report-v1.json /tmp/diag-out-histo-dot031/*.json
+          python3 - << 'EOF'
+          import json
+          bad = json.load(open('/tmp/diag-out-histo-dot031/bad.json'))
+          beyond = json.load(open('/tmp/diag-out-histo-dot031/beyond-top.json'))
+          valid = json.load(open('/tmp/diag-out-histo-dot031/valid.json'))
+          assert bad['summary'] is None and any(r['code'] == 'INVALID_INPUT' for r in bad['refusals']), bad
+          assert beyond['summary'] is None and any(r['code'] == 'INVALID_INPUT' for r in beyond['refusals']), beyond
+          assert all(r['code'] != 'INVALID_INPUT' for r in valid['refusals']) and valid['summary']['totals_reconciled'] is True, valid
+          EOF
 
       - name: Validate Phase 3 bundle and embedded reports offline
         shell: bash
@@ -152,6 +192,22 @@ jobs:
           "${cli[@]}" > "$dir/empty.stdout" 2> "$dir/empty.stderr" || rc=$?
           [[ "$rc" == 2 && ! -s "$dir/empty.stdout" && -s "$dir/empty.stderr" ]]
           python3 scripts/validate_schema.py schemas/bundle-report-v1.json "$dir"/*.json
+          # External shaded-JAR process verification for bundle Java leaf method matching (DOT-030).
+          JAR="$(ls target/jvm-offline-diag-*.jar | grep -v original | head -n 1)"
+          mkdir -p /tmp/diag-out-bundle-dot030
+          printf '# host=node\n# jvm_instance_id=test\n# capture_timestamp=2026-01-01T10:00:00Z\nnum #instances #bytes class name\n----\n1: 2 32 app.Widget\nTotal 2 32\n' > /tmp/diag-out-bundle-dot030/histo.txt
+          printf '# host=node\n# jvm_instance_id=test\n# capture_timestamp=2026-01-01T10:00:00Z\napp.Widget.[unknown] 9\n' > /tmp/diag-out-bundle-dot030/nonjava.folded
+          printf '# host=node\n# jvm_instance_id=test\n# capture_timestamp=2026-01-01T10:00:00Z\napp.Widget.run_[j] 9\n' > /tmp/diag-out-bundle-dot030/java.folded
+          java -jar "$JAR" bundle --flame /tmp/diag-out-bundle-dot030/nonjava.folded --flame-event cpu --flame-unit samples --histo /tmp/diag-out-bundle-dot030/histo.txt > /tmp/diag-out-bundle-dot030/nonjava.json
+          java -jar "$JAR" bundle --flame /tmp/diag-out-bundle-dot030/java.folded --flame-event cpu --flame-unit samples --histo /tmp/diag-out-bundle-dot030/histo.txt > /tmp/diag-out-bundle-dot030/java.json
+          python3 scripts/validate_schema.py schemas/bundle-report-v1.json /tmp/diag-out-bundle-dot030/*.json
+          python3 - << 'EOF'
+          import json
+          nonjava = json.load(open('/tmp/diag-out-bundle-dot030/nonjava.json'))
+          java_ok = json.load(open('/tmp/diag-out-bundle-dot030/java.json'))
+          assert nonjava['comparability']['status'] == 'COMPARABLE' and nonjava['signals'][0]['basis'] == 'ARTIFACT_SET', nonjava
+          assert java_ok['comparability']['status'] == 'COMPARABLE' and java_ok['signals'][0]['basis'] == 'SHARED_PROFILE_CLASS', java_ok
+          EOF
 
       - name: Run pinned TDA 3.2 baseline comparison on BT-01..BT-04
         run: |
