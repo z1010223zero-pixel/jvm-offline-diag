@@ -156,6 +156,9 @@ class CrossDomainComparabilityAndValidatorFuzzTest {
         ((ObjectNode) failed.at("/comparability/checks/0")).put("passed", false);
         assertFalse(validate(failed, gc).isEmpty());
         if (gc) {
+            var emptySeries = base.deepCopy();
+            ((ArrayNode) emptySeries.at("/summary/series")).removeAll();
+            assertFalse(validate(emptySeries, true).isEmpty(), "empty series on analyzable G1 report");
             ((ObjectNode) base.at("/summary/series/0")).put("event_count", Integer.MAX_VALUE);
             assertFalse(validate(base, true).isEmpty());
         } else {

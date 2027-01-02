@@ -102,7 +102,16 @@ public final class GcSemanticValidator {
                     }
                 }
             }
-            if (!summary.series().isEmpty() && groupedEvents != summary.completeEvents())
+            boolean analyzableG1 = r.comparability() != null
+                    && "G1_ONLY".equals(r.comparability().collectorStatus())
+                    && !"INCOMPARABLE".equals(r.comparability().status())
+                    && summary.incompleteEvents() == 0
+                    && !codes.contains("INPUT_LIMIT_EXCEEDED")
+                    && !codes.contains("UNSUPPORTED_LOG_FORMAT")
+                    && !r.inputs().isEmpty()
+                    && r.inputs().stream().allMatch(i -> "UNIFIED_XLOG_GC".equals(i.detectedLogFormat()));
+            if ((!summary.series().isEmpty() || (analyzableG1 && summary.completeEvents() > 0))
+                    && groupedEvents != summary.completeEvents())
                 errors.add("GC series counts disagree with complete events");
             Double ratio = r.summary().nonGcPauseTimeRatio();
             Double window = r.summary().observationWindowMs();
@@ -174,15 +183,16 @@ public final class GcSemanticValidator {
             String lower = excerpt.toLowerCase(Locale.ROOT);
             switch (f.code()) {
                 case "JVM_REPORTED_FULL_GC" -> {
-                    if (!"G1_FULL".equals(ev.gcEventType()) || !excerpt.contains("Pause Full"))
+                    if (!"G1_FULL".equals(ev.gcEventType())
+                            || !(excerpt.contains("Pause Full") || (r.redacted() && excerpt.contains("[REDACTED_SECRET]"))))
                         errors.add("Confirmed fact evidence type/excerpt mismatch for JVM_REPORTED_FULL_GC");
                 }
                 case "JVM_REPORTED_TO_SPACE_EXHAUSTED" -> {
-                    if (!lower.contains("to-space exhausted"))
+                    if (!(lower.contains("to-space exhausted") || (r.redacted() && excerpt.contains("[REDACTED_SECRET]"))))
                         errors.add("Confirmed fact evidence excerpt mismatch for JVM_REPORTED_TO_SPACE_EXHAUSTED");
                 }
                 case "JVM_REPORTED_EVACUATION_FAILURE" -> {
-                    if (!lower.contains("evacuation failure"))
+                    if (!(lower.contains("evacuation failure") || (r.redacted() && excerpt.contains("[REDACTED_SECRET]"))))
                         errors.add("Confirmed fact evidence excerpt mismatch for JVM_REPORTED_EVACUATION_FAILURE");
                 }
             }

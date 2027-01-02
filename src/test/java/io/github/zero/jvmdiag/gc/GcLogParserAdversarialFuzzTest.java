@@ -72,30 +72,61 @@ class GcLogParserAdversarialFuzzTest extends GcTestSupport {
     }
 
     @Test void markerFactCodeIsPreservedWhenRedactionCoversTrailingLine() throws Exception {
-        // DOT-032 regression: synthetic, secret-free truncated PEM marker in a decorator causes
-        // Redactor to redact through end-of-line; parsed MarkerKind must stay independent of display redaction.
-        var inPause = log(HEADER + START
-                + "[1s][-----BEGIN PRIVATE KEY-----][gc] GC(7) To-space exhausted\n"
-                + "[1s][-----BEGIN PRIVATE KEY-----][gc] GC(7) Evacuation Failure\n"
-                + END);
+        // DOT-032 + DOT-033 regression: synthetic, secret-free truncated PEM markers across decorators and
+        // multi-line start/end excerpts must be redacted conservatively without narrowing full-line or
+        // multi-line redaction boundaries, while preserving parsed MarkerKind, line ranges, and validator closure.
+        String m1 = "SYNTH_PEM_ALPHA_9991";
+        String m2 = "SYNTH_PEM_BETA_9992";
+        String m3 = "SYNTH_PEM_MULTILINE_9993";
+        String m4 = "SYNTH_PEM_PENDING_9994";
+        String m5 = "SYNTH_PEM_INCOMPLETE_9995";
+        var complete = log(HEADER + START
+                + "[1s][-----BEGIN PRIVATE KEY-----][" + m1 + "][gc] GC(7) To-space exhausted\n"
+                + "[1s][-----BEGIN PRIVATE KEY-----][" + m2 + "][gc] GC(7) Evacuation Failure\n"
+                + END
+                + "[2s][info][gc,start] GC(8) Pause Full (-----BEGIN PRIVATE KEY-----)\n"
+                + "[2.5s][info][gc] GC(8) Pause Full (" + m3 + " -----END PRIVATE KEY-----) 90M->20M(128M) 500ms\n");
         var pending = log(HEADER
-                + "[1s][-----BEGIN PRIVATE KEY-----][gc] GC(8) To-space exhausted\n"
+                + "[1s][-----BEGIN PRIVATE KEY-----][" + m4 + "][gc] GC(8) To-space exhausted\n"
                 + "[1.002s][info][gc] GC(8) Pause Young (Normal) 50M->10M(128M) 2ms\n");
+        var incomplete = log(HEADER
+                + "[1s][-----BEGIN PRIVATE KEY-----][" + m5 + "][gc] GC(9) Pause Young (Normal)\n");
         var analyzer = new GcAnalyzer(mapper);
         var validator = new GcSemanticValidator(mapper);
-        for (var entry : List.of(
-                java.util.Map.entry(inPause, List.of("JVM_REPORTED_TO_SPACE_EXHAUSTED", "JVM_REPORTED_EVACUATION_FAILURE")),
-                java.util.Map.entry(pending, List.of("JVM_REPORTED_TO_SPACE_EXHAUSTED")))) {
-            var redacted = analyzer.analyze(List.of(entry.getKey()), new GcAnalyzer.Options(true, 12288, 30, 1_000_000, 5000));
-            var unredacted = analyzer.analyze(List.of(entry.getKey()), new GcAnalyzer.Options(false, 12288, 30, 1_000_000, 5000));
-            assertEquals(entry.getValue(), redacted.confirmedFacts().stream().map(GcReport.Finding::code).toList());
-            assertEquals(entry.getValue(), unredacted.confirmedFacts().stream().map(GcReport.Finding::code).toList());
-            assertEquals(List.of(), validator.validate(redacted, 12288));
+        var cases = List.of(
+                new Object[]{complete, List.of("JVM_REPORTED_TO_SPACE_EXHAUSTED", "JVM_REPORTED_EVACUATION_FAILURE", "JVM_REPORTED_FULL_GC"),
+                        List.of(m1, m2, m3), List.of(List.of(3, 3), List.of(4, 4), List.of(6, 7))},
+                new Object[]{pending, List.of("JVM_REPORTED_TO_SPACE_EXHAUSTED"),
+                        List.of(m4), List.of(List.of(2, 2))},
+                new Object[]{incomplete, List.of(), List.of(m5), List.of()});
+        for (var c : cases) {
+            Path file = (Path) c[0];
+            @SuppressWarnings("unchecked") List<String> expectedFacts = (List<String>) c[1];
+            @SuppressWarnings("unchecked") List<String> markers = (List<String>) c[2];
+            @SuppressWarnings("unchecked") List<List<Integer>> expectedRanges = (List<List<Integer>>) c[3];
+
+            var unredacted = analyzer.analyze(List.of(file), new GcAnalyzer.Options(false, 12288, 30, 1_000_000, 5000));
+            String unredactedJson = mapper.writeValueAsString(unredacted);
             assertEquals(List.of(), validator.validate(unredacted, 12288));
-            for (var fact : redacted.confirmedFacts()) {
-                String excerpt = redacted.evidence().get(fact.evidenceIds().get(0)).excerpt();
-                assertTrue(excerpt.contains("[REDACTED_SECRET]"), excerpt);
-                assertFalse(excerpt.contains("-----BEGIN PRIVATE KEY-----"), excerpt);
+            assertEquals(expectedFacts, unredacted.confirmedFacts().stream().map(GcReport.Finding::code).toList());
+            for (String marker : markers) assertTrue(unredactedJson.contains(marker), "marker must reach unredacted output: " + marker);
+
+            for (int cap : List.of(12288, 900)) {
+                var redacted = analyzer.analyze(List.of(file), new GcAnalyzer.Options(true, cap, 30, 1_000_000, 5000));
+                String redactedJson = mapper.writeValueAsString(redacted);
+                assertTrue(redactedJson.getBytes(UTF_8).length <= cap);
+                assertEquals(List.of(), validator.validate(redacted, cap));
+                for (String marker : markers) assertFalse(redactedJson.contains(marker), "marker leaked in redacted output: " + marker);
+                assertFalse(redactedJson.contains("-----BEGIN PRIVATE KEY-----"), redactedJson);
+                assertFalse(redactedJson.contains("-----END PRIVATE KEY-----"), redactedJson);
+                if (cap == 12288) {
+                    assertEquals(expectedFacts, redacted.confirmedFacts().stream().map(GcReport.Finding::code).toList());
+                    for (int i = 0; i < expectedRanges.size(); i++) {
+                        var ev = redacted.evidence().get(redacted.confirmedFacts().get(i).evidenceIds().get(0));
+                        assertEquals(expectedRanges.get(i), ev.rawLineRange());
+                        assertTrue(ev.excerpt().contains("[REDACTED_SECRET]"), ev.excerpt());
+                    }
+                }
             }
         }
     }

@@ -125,7 +125,7 @@ public final class GcLogParser {
         return Type.G1_OTHER;
     }
 
-    private record Open(Type type, Time start, EvidenceItem evidence, Map<String, Delta> deltas,
+    private record Open(Type type, Time start, EvidenceItem evidence, String raw, Map<String, Delta> deltas,
                         List<Marker> markers) {}
 
     private static final class State {
@@ -158,31 +158,9 @@ public final class GcLogParser {
             if (warnings.size() < 8) warnings.add(id + " line " + line + " " + reason);
         }
 
-        String redactLine(String raw) {
-            if (!redact) return raw;
-            var d = DECORATOR.matcher(raw);
-            int pos = 0;
-            StringBuilder out = null;
-            while (d.region(pos, raw.length()).lookingAt()) {
-                if (out == null) out = new StringBuilder(raw.length());
-                out.append('[').append(Redactor.redact(d.group(1), true)).append(']');
-                int close = raw.indexOf(']', d.start(1)) + 1;
-                if (close < d.end()) out.append(raw, close, d.end());
-                pos = d.end();
-            }
-            if (out == null) return Redactor.redact(raw, true);
-            out.append(Redactor.redact(raw.substring(pos), true));
-            return out.toString();
-        }
-
         EvidenceItem evidence(Integer gc, Type type, Time t, int from, String raw) {
             return new EvidenceItem("ev-" + id + "-" + line, id, t.raw(), List.of(from, line),
-                    gc, type == null ? null : type.name(), redactLine(raw));
-        }
-
-        EvidenceItem evidenceRedacted(Integer gc, Type type, Time t, int from, String redactedExcerpt) {
-            return new EvidenceItem("ev-" + id + "-" + line, id, t.raw(), List.of(from, line),
-                    gc, type == null ? null : type.name(), redactedExcerpt);
+                    gc, type == null ? null : type.name(), Redactor.redact(raw, redact));
         }
 
         void accept(String raw) {
@@ -381,7 +359,7 @@ public final class GcLogParser {
             boolean hasHeap = heap.find();
             // Only the final duration can close a summary, directly after the heap if present.
             if (!(hasHeap ? duration.region(heap.end(), msg.length()).matches() : duration.find())) {
-                Open previous = open.put(gc, new Open(type, t, evidence(gc, type, t, line, raw),
+                Open previous = open.put(gc, new Open(type, t, evidence(gc, type, t, line, raw), raw,
                         new LinkedHashMap<>(), new ArrayList<>()));
                 if (previous != null) {
                     incomplete.add(previous.evidence());
@@ -402,8 +380,13 @@ public final class GcLogParser {
             }
             if (!cycle && !hasHeap) warn("Missing heap sizes");
             String cause = msg.substring(0, hasHeap ? heap.start() : duration.start()).trim();
-            String redactedRaw = redactLine(raw);
-            String excerpt = start == null ? redactedRaw : start.evidence().excerpt() + "\n" + redactedRaw;
+            String rawExcerpt = start == null ? raw : start.raw() + "\n" + raw;
+            EvidenceItem ev = evidence(gc, type, t, from, rawExcerpt);
+            // If multi-line redaction spanned start+end (e.g. a PEM block crossing the newline), redact cause conservatively.
+            String redactedCause = redact && start != null && !ev.excerpt().contains("\n")
+                    && ev.excerpt().contains("[REDACTED_SECRET]")
+                    ? "[REDACTED_SECRET]"
+                    : Redactor.redact(cause, redact);
             List<Marker> markers = start == null ? List.of() : start.markers();
             if (!cycle && pendingMarkers.containsKey(gc)) {
                 var earlier = pendingMarkers.remove(gc);
@@ -416,9 +399,8 @@ public final class GcLogParser {
                     hasHeap ? mb(heap.group(3)) : null,
                     hasHeap ? exactBytes(heap.group(1)) : null, hasHeap ? exactBytes(heap.group(2)) : null,
                     hasHeap ? exactBytes(heap.group(3)) : null,
-                    Redactor.redact(cause, redact),
-                    start == null ? Map.of() : start.deltas(), markers,
-                    evidenceRedacted(gc, type, t, from, excerpt)));
+                    redactedCause,
+                    start == null ? Map.of() : start.deltas(), markers, ev));
         }
 
         void detail(int gc, Time t, String msg, String raw) {
