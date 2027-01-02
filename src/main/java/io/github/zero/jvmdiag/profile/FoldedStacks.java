@@ -45,12 +45,24 @@ final class FoldedStacks {
 
     private List<Frame> rank(Map<String, Weight> weights, int top, boolean redact, EvidenceIndex evidence) {
         return weights.entrySet().stream()
-                .sorted(Map.Entry.<String, Weight>comparingByValue(Comparator.comparingLong(w -> -w.samples))
-                        .thenComparing(Map.Entry::getKey))
-                .limit(top).map(entry -> {
+                .map(entry -> {
                     Weight w = entry.getValue();
-                    return new Frame(Redactor.redact(entry.getKey(), redact), w.samples,
-                            evidence.range(w.first, w.last));
+                    return new Object[]{Redactor.redact(entry.getKey(), redact), w};
+                })
+                .sorted((a, b) -> {
+                    Weight wa = (Weight) a[1];
+                    Weight wb = (Weight) b[1];
+                    int cmp = Long.compare(wb.samples, wa.samples);
+                    if (cmp != 0) return cmp;
+                    cmp = ((String) a[0]).compareTo((String) b[0]);
+                    if (cmp != 0) return cmp;
+                    cmp = Integer.compare(wa.first, wb.first);
+                    return cmp != 0 ? cmp : Integer.compare(wa.last, wb.last);
+                })
+                .limit(top)
+                .map(pair -> {
+                    Weight w = (Weight) pair[1];
+                    return new Frame((String) pair[0], w.samples, evidence.range(w.first, w.last));
                 }).toList();
     }
 }

@@ -9,6 +9,7 @@
 - Thread dump parsing closes the previous thread at an unrecognized, unindented header (`fd75437`).
 - GC window and overlap checks use exact decimal arithmetic for fractional stop-the-world pauses (`521df03`).
 - Bundle provenance compares timestamps as instants to avoid overflow (`7934f94`).
+- `FoldedStacks` redacts frame names before tie-breaking and compares sample counts with `Long.compare` so tied frames cannot leak raw secret ordering or overflow near `Long.MAX_VALUE`.
 
 ### Tests
 
