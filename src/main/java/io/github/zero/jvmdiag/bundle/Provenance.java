@@ -34,7 +34,7 @@ final class Provenance {
             "^#\\s*(jvm_instance_id|capture_session|host|hostname|host_id|pid|timestamp|capture_timestamp)\\s*=\\s*(\\S+)\\s*$");
     private final Map<String, String> identities = new HashMap<>();
     private final Set<String> kinds = new HashSet<>();
-    private LocalDateTime earliest, latest;
+    private Instant earliest, latest;
     private final Set<ZoneOffset> offsets = new HashSet<>();
     private final List<LocalDateTime> local = new ArrayList<>();
     private boolean conflict, missing;
@@ -217,7 +217,7 @@ final class Provenance {
                     iso, OffsetDateTime::from, LocalDateTime::from);
             if (time instanceof OffsetDateTime t) {
                 offsets.add(t.getOffset());
-                include(t.withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime());
+                include(t.toInstant());
             } else local.add((LocalDateTime) time);
             present.add("time");
         } catch (DateTimeException | NumberFormatException invalid) {
@@ -225,7 +225,7 @@ final class Provenance {
         }
     }
 
-    private void include(LocalDateTime time) {
+    private void include(Instant time) {
         if (earliest == null || time.isBefore(earliest)) earliest = time;
         if (latest == null || time.isAfter(latest)) latest = time;
     }
@@ -235,7 +235,7 @@ final class Provenance {
         // Never choose an offset based on command-line ordering.
         if (offsets.size() > 1 && !local.isEmpty()) conflict = true;
         ZoneOffset offset = offsets.size() == 1 ? offsets.iterator().next() : ZoneOffset.UTC;
-        for (var time : local) include(time.minusSeconds(offset.getTotalSeconds()));
+        for (var time : local) include(time.toInstant(offset));
         if (conflict || earliest != null && Duration.between(earliest, latest)
                 .compareTo(Duration.ofMinutes(DEFAULT_MAX_WINDOW_MINUTES)) > 0) return "INCOMPARABLE";
         return missing ? "UNVERIFIED" : "COMPARABLE";
