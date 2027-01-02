@@ -126,6 +126,7 @@ public final class JstackParser {
         int lineNo = 0;
         int threadIdx = 0;
         boolean virtualSeen = false;
+        boolean warnedIncompleteFrame = false;
         boolean seenThreadBody = false;
 
         boolean inThread = false;
@@ -415,7 +416,15 @@ public final class JstackParser {
                     }
                     Matcher fm = STACK_FRAME.matcher(line);
                     if (fm.find()) {
-                        curFrames.add(fm.group(1).trim());
+                        String frame = fm.group(1).trim();
+                        // Keep the raw line, but never use a partial location for stack comparisons.
+                        int open = frame.indexOf('(');
+                        if (open > 0 && frame.indexOf(')', open + 1) > open + 1) {
+                            curFrames.add(frame);
+                        } else if (!warnedIncompleteFrame) {
+                            warnings.add(sourceFileId + ": incomplete stack frame at line " + lineNo);
+                            warnedIncompleteFrame = true;
+                        }
                         continue;
                     }
                     Matcher lm = LOCKED.matcher(line);
