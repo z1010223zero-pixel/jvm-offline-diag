@@ -1,0 +1,23 @@
+# Changelog
+
+## [Unreleased]
+
+### Fixed
+
+- All five commands reject conflicting `--redact` and `--no-redact` options in either order with exit code 2. Previously, the last flag could disable masking.
+- Redaction now covers the query after a bracketed IPv6 host in a JDBC URL and masks standalone `bearer` query parameters.
+- Thread dump parsing closes the previous thread at an unrecognized, unindented header (`fd75437`).
+- GC window and overlap checks use exact decimal arithmetic for fractional stop-the-world pauses (`521df03`).
+- Bundle provenance compares timestamps as instants to avoid overflow (`7934f94`).
+
+### Tests
+
+- Added CLI coverage for unusual paths, malformed files, conflicting options and output budgets across all five commands. Added redaction checks that preserve JVM object addresses and thread IDs.
+
+## [0.2.0]
+
+- The shaded Java 17+ CLI analyzes saved diagnostics locally without attaching to a running JVM.
+- `jstack` analyzes thread dumps, `gc` analyzes G1 logs, `flame` ranks folded stacks, and `histo` summarizes class histograms. `bundle` combines reports from multiple inputs.
+- JSON reports include evidence references, default redaction and configurable byte budgets.
+
+Phase 1 status remains `AUTHOR-RUN / PARTIAL`.
