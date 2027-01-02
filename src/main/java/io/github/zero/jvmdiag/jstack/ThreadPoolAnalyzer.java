@@ -135,13 +135,12 @@ public final class ThreadPoolAnalyzer {
         if ("COMPARABLE".equals(comparabilityStatus) && dumps.size() >= 2) {
             ParsedDump first = dumps.get(0);
             ParsedDump last = dumps.get(dumps.size() - 1);
-            Map<String, List<List<ParsedThread>>> unchangedSeriesBySignature = new LinkedHashMap<>();
-            Map<String, List<String>> evidenceIdsBySignature = new LinkedHashMap<>();
-            Map<String, Integer> baseEndpointCountBySignature = new LinkedHashMap<>();
-            Map<String, Set<String>> intermediateEvsBySignature = new LinkedHashMap<>();
-            Map<String, Set<String>> intermediateSamplesBySignature = new LinkedHashMap<>();
-            Map<String, Boolean> intermediateEvTruncatedBySignature = new LinkedHashMap<>();
-            Map<String, Boolean> idleBySignature = new LinkedHashMap<>();
+            Map<GroupKey, List<List<ParsedThread>>> unchangedSeriesBySignature = new LinkedHashMap<>();
+            Map<GroupKey, List<String>> evidenceIdsBySignature = new LinkedHashMap<>();
+            Map<GroupKey, Integer> baseEndpointCountBySignature = new LinkedHashMap<>();
+            Map<GroupKey, Set<String>> intermediateEvsBySignature = new LinkedHashMap<>();
+            Map<GroupKey, Set<String>> intermediateSamplesBySignature = new LinkedHashMap<>();
+            Map<GroupKey, Boolean> intermediateEvTruncatedBySignature = new LinkedHashMap<>();
 
             for (ParsedThread t0 : first.threads()) {
                 if (isJvmInternalThread(t0.name()) || t0.stackFrames().isEmpty() || "main".equals(t0.name())) {
@@ -154,7 +153,7 @@ public final class ThreadPoolAnalyzer {
                 if (findUniqueSameThread(first, t0.name(), t0.tid(), t0.nid()) == null) {
                     continue;
                 }
-                String topSig0 = topFramesSignature(t0.stackFrames(), 5);
+                List<String> topSig0 = topFramesSignature(t0.stackFrames(), 5);
                 List<ParsedThread> matchedAcrossDumps = new ArrayList<>();
                 matchedAcrossDumps.add(t0);
                 boolean allMatch = true;
@@ -177,9 +176,8 @@ public final class ThreadPoolAnalyzer {
                         }
                     }
                     String safePattern = Redactor.redact(normalizePoolName(t0.name()), redact);
-                    String groupKey = (idleAllSamples ? "IDLE|" : "NON_IDLE|") + safePattern + "|" + topSig0;
+                    var groupKey = new GroupKey(idleAllSamples, safePattern, topSig0);
                     unchangedSeriesBySignature.computeIfAbsent(groupKey, k -> new ArrayList<>()).add(matchedAcrossDumps);
-                    idleBySignature.put(groupKey, idleAllSamples);
 
                     List<String> evs = evidenceIdsBySignature.computeIfAbsent(groupKey, k -> new ArrayList<>());
                     int baseCount = baseEndpointCountBySignature.getOrDefault(groupKey, 0);
@@ -250,21 +248,17 @@ public final class ThreadPoolAnalyzer {
                     ? ""
                     : " (inferred resident-thread continuity; no explicit capture session ID)";
 
-            for (Map.Entry<String, List<List<ParsedThread>>> entry : unchangedSeriesBySignature.entrySet()) {
-                String groupKey = entry.getKey();
+            for (Map.Entry<GroupKey, List<List<ParsedThread>>> entry : unchangedSeriesBySignature.entrySet()) {
+                GroupKey groupKey = entry.getKey();
                 List<List<ParsedThread>> threadSeries = entry.getValue();
-                boolean idle = idleBySignature.get(groupKey);
+                boolean idle = groupKey.idle();
                 List<String> evIds = evidenceIdsBySignature.get(groupKey);
                 Set<String> interEvs = intermediateEvsBySignature.getOrDefault(groupKey, Set.of());
                 Set<String> interSamples = intermediateSamplesBySignature.getOrDefault(groupKey, Set.of());
                 boolean interTruncated = intermediateEvTruncatedBySignature.getOrDefault(groupKey, false);
 
-                ParsedThread sample = threadSeries.get(0).get(0);
-                String safePoolPattern = Redactor.redact(normalizePoolName(sample.name()), redact);
-                List<String> safeFrames = Redactor.redactList(
-                        sample.stackFrames().subList(0, Math.min(5, sample.stackFrames().size())),
-                        redact
-                );
+                String safePoolPattern = groupKey.poolPattern();
+                List<String> safeFrames = Redactor.redactList(groupKey.frames(), redact);
 
                 Set<String> observedStates = new LinkedHashSet<>();
                 Set<String> stateSequences = new LinkedHashSet<>();
@@ -399,13 +393,9 @@ public final class ThreadPoolAnalyzer {
         return matched;
     }
 
-    private static String topFramesSignature(List<String> frames, int depth) {
-        int n = Math.min(depth, frames.size());
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < n; i++) {
-            if (i > 0) sb.append('|');
-            sb.append(frames.get(i));
-        }
-        return sb.toString();
+    private record GroupKey(boolean idle, String poolPattern, List<String> frames) {}
+
+    private static List<String> topFramesSignature(List<String> frames, int depth) {
+        return frames.subList(0, Math.min(depth, frames.size()));
     }
 }

@@ -249,27 +249,18 @@ public final class LockAnalyzer {
                     continue;
                 }
                 String tKey = blockKey(t);
-                boolean edgeFound = false;
-                for (String wLock : t.waitingToLockIds()) {
-                    ParsedThread holder = monitorHolders.get(wLock);
-                    if (holder != null && !blockKey(holder).equals(tKey)) {
-                        waitNext.put(tKey, holder);
-                        waitLockId.put(tKey, wLock);
-                        waitEdgeType.put(tKey, "monitor");
-                        edgeFound = true;
-                        break;
-                    }
+                // Multiple distinct targets in one block cannot prove a single wait-for edge.
+                boolean monitor = !t.waitingToLockIds().isEmpty();
+                if (monitor ? !t.parkingToWaitIds().isEmpty() : !isUntimedExclusiveLockAcquireWait(t)) {
+                    continue;
                 }
-                if (!edgeFound && isUntimedExclusiveLockAcquireWait(t)) {
-                    for (String pLock : t.parkingToWaitIds()) {
-                        ParsedThread holder = ownableSyncHolders.get(pLock);
-                        if (holder != null && !blockKey(holder).equals(tKey)) {
-                            waitNext.put(tKey, holder);
-                            waitLockId.put(tKey, pLock);
-                            waitEdgeType.put(tKey, "ownable_synchronizer");
-                            break;
-                        }
-                    }
+                String target = uniqueTarget(monitor ? t.waitingToLockIds() : t.parkingToWaitIds());
+                if (target == null) continue;
+                ParsedThread holder = (monitor ? monitorHolders : ownableSyncHolders).get(target);
+                if (holder != null && !blockKey(holder).equals(tKey)) {
+                    waitNext.put(tKey, holder);
+                    waitLockId.put(tKey, target);
+                    waitEdgeType.put(tKey, monitor ? "monitor" : "ownable_synchronizer");
                 }
             }
 
@@ -371,10 +362,9 @@ public final class LockAnalyzer {
                         ambiguousHolders.add(lockId);
                     }
                 }
-                if (!conflicting) {
-                    for (String wLock : t.waitingToLockIds()) {
-                        waitersByLock.computeIfAbsent(wLock, k -> new ArrayList<>()).add(t);
-                    }
+                String target = uniqueTarget(t.waitingToLockIds());
+                if (!conflicting && target != null && t.parkingToWaitIds().isEmpty()) {
+                    waitersByLock.computeIfAbsent(target, k -> new ArrayList<>()).add(t);
                 }
             }
             for (String amb : ambiguousHolders) {
@@ -406,6 +396,15 @@ public final class LockAnalyzer {
         }
 
         return new LockAnalysisResult(facts, contention, evidence, refusals);
+    }
+
+    private static String uniqueTarget(List<String> ids) {
+        if (ids.isEmpty()) return null;
+        String first = ids.get(0);
+        for (int i = 1; i < ids.size(); i++) {
+            if (!first.equals(ids.get(i))) return null;
+        }
+        return first;
     }
 
     /**

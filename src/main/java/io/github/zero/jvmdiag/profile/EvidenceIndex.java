@@ -10,6 +10,8 @@ final class EvidenceIndex {
     EvidenceIndex(String source) { this.source = source; }
 
     String range(int first, int last) {
+        first = Math.max(1, first);
+        last = Math.max(first, last);
         String id = "ev-" + source + "-" + first + "-" + last;
         ranges.putIfAbsent(id, new Evidence(id, source, List.of(first, last)));
         return id;
