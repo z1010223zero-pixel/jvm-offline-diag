@@ -80,6 +80,33 @@ jobs:
           run_gc gc_neg08_budget fixtures/gc/gc_bt01_healthy_g1/gc.log --max-bytes 900
           run_gc gc_neg08_input_limit fixtures/gc/gc_bt01_healthy_g1/gc.log --max-file-bytes 100
           python3 scripts/validate_schema.py schemas/gc-report-v1.json /tmp/diag-out-gc/*.json
+          # External shaded-JAR process verification for fractional STW pause boundaries (DOT-027).
+          JAR="$(ls target/jvm-offline-diag-*.jar | grep -v original | head -n 1)"
+          mkdir -p /tmp/diag-out-gc-dot027
+          printf '[0s][info][gc] Using G1\n[60.000s][info][gc] GC(1) Pause Young (Normal) 64M->32M(256M) 0.100ms\n[60.001s][info][gc] GC(2) Pause Young (Normal) 64M->32M(256M) 1.000ms\n' > /tmp/diag-out-gc-dot027/abut.log
+          printf '[0s][info][gc] Using G1\n[60.000s][info][gc] GC(1) Pause Young (Normal) 64M->32M(256M) 0.100ms\n[60.001s][info][gc] GC(2) Pause Young (Normal) 64M->32M(256M) 0.900ms\n' > /tmp/diag-out-gc-dot027/gap.log
+          printf '[0s][info][gc] Using G1\n[60.000s][info][gc] GC(1) Pause Young (Normal) 64M->32M(256M) 0.100ms\n[60.001s][info][gc] GC(2) Pause Young (Normal) 64M->32M(256M) 1.001ms\n' > /tmp/diag-out-gc-dot027/overlap.log
+          java -jar "$JAR" gc /tmp/diag-out-gc-dot027/abut.log > /tmp/diag-out-gc-dot027/abut.json
+          java -jar "$JAR" gc /tmp/diag-out-gc-dot027/gap.log > /tmp/diag-out-gc-dot027/gap.json
+          java -jar "$JAR" gc /tmp/diag-out-gc-dot027/overlap.log > /tmp/diag-out-gc-dot027/overlap.json
+          python3 scripts/validate_schema.py schemas/gc-report-v1.json /tmp/diag-out-gc-dot027/*.json
+          python3 - << 'EOF'
+          import json, math
+          abut = json.load(open('/tmp/diag-out-gc-dot027/abut.json'))
+          gap = json.load(open('/tmp/diag-out-gc-dot027/gap.json'))
+          ov = json.load(open('/tmp/diag-out-gc-dot027/overlap.json'))
+          assert abut['comparability']['status'] == 'SINGLE_FILE'
+          assert abut['summary']['window_status'] == 'VALID'
+          assert math.isclose(abut['summary']['observation_window_ms'], 1.1, abs_tol=1e-12)
+          assert math.isclose(abut['summary']['stw_pause_total_ms'], 1.1, abs_tol=1e-12)
+          assert math.isclose(abut['summary']['non_gc_pause_time_ratio'], 0.0, abs_tol=1e-12)
+          assert all(r['code'] != 'INCOMPARABLE_LOGS' for r in abut['refusals'])
+          assert gap['summary']['window_status'] == 'VALID'
+          assert math.isclose(gap['summary']['non_gc_pause_time_ratio'], 0.1 / 1.1, abs_tol=1e-12)
+          assert ov['comparability']['status'] == 'INCOMPARABLE'
+          assert any(r['code'] == 'INCOMPARABLE_LOGS' for r in ov['refusals'])
+          assert ov['summary']['non_gc_pause_time_ratio'] is None
+          EOF
 
       - name: Validate folded stacks and shallow histograms against Phase 3 schemas
         run: |
