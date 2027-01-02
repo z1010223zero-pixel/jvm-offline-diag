@@ -511,3 +511,13 @@ DOT001–025原状态除上述三项限定通过外不变，#1–7维持限定�
 - DOT029/030 tracker已同步，DOT031待同步；DOT001–031原限定范围VERIFIED，#1–7维持结案。本次无新增确定P1/P2。ROADMAP继续区分原作者Agent回执和当前独立真实Coding Agent/Phase2/3整体验收（PARTIAL）；旧v0.2.0 tag及发布资产摘要不变。
 
 仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
+
+
+## 审核记录 046 · 2027-01-02（UTC+8） — Single-variable descriptor regression
+
+审核对象：main `9f9f55dd43cd9e5985d0cc4a41ad8b5991338ea8`（相对045向前1、落后0，3文件，仅测试和文档）。独立模型 GPT-6.2 Astra Ultra。[CI53274683296](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53274683296) JDK17 job164983242635、JDK21 job164983242952各599/599，零失败/错误/跳过；JstackAndHistogramAdversarialEdgeTest各30/30。JDK17 9输入/12负控，JDK21 13输入（含1派生）/20负控及真实VT carrier控制通过。artifact18456193426/17263B SHA256 9bbdaff53de1d8ef371c5b839907bb51e07ac03d6a1cf17b9a0b62580ca31ea0（元数据、日志，未解包）。
+
+- DOT031原范围继续VERIFIED。JstackAndHistogramAdversarialEdgeTest:142–151将十个空段数组描述符独立到配平总量（单行1/8、Total 1/8）参数化测试，只变化描述符，逐一断言INVALID_INPUT、summary=null、evidence为空。消除045指出的多变量歧义，而非新增十项测试（从原测试组移入）。生产实现未改，不泛化整个JVMS或独立外部CLI实测。
+- REVIEW_TRACKER及ROADMAP同步DOT031原范围通过，DOT001–031限定VERIFIED、#1–7维持结案；没有新增确定P1/P2。当前真实Coding Agent及Phase2/3整体独立验收仍PARTIAL，旧v0.2.0发布不变。
+
+仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
