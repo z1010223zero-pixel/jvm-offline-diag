@@ -381,7 +381,9 @@ public final class LockAnalyzer {
                 holders.remove(amb);
             }
             List<Map.Entry<String, List<ParsedThread>>> sorted = new ArrayList<>(waitersByLock.entrySet());
-            sorted.sort(Comparator.comparingInt((Map.Entry<String, List<ParsedThread>> e) -> e.getValue().size()).reversed());
+            sorted.sort(Comparator.<Map.Entry<String, List<ParsedThread>>>comparingInt(e -> e.getValue().size())
+                    .reversed()
+                    .thenComparing(Map.Entry::getKey));
             int limit = Math.min(10, sorted.size());
             for (int i = 0; i < limit; i++) {
                 String lockId = sorted.get(i).getKey();

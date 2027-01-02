@@ -118,7 +118,9 @@ public final class ThreadPoolAnalyzer {
             }
 
             List<Map.Entry<String, int[]>> sortedPools = new ArrayList<>(poolCounts.entrySet());
-            sortedPools.sort(Comparator.comparingInt((Map.Entry<String, int[]> e) -> e.getValue()[0]).reversed());
+            sortedPools.sort(Comparator.<Map.Entry<String, int[]>>comparingInt(e -> e.getValue()[0])
+                    .reversed()
+                    .thenComparing(Map.Entry::getKey));
             for (Map.Entry<String, int[]> e : sortedPools) {
                 int[] c = e.getValue();
                 poolSummaries.add(new ThreadPoolSummary(
