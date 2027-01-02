@@ -431,3 +431,15 @@ DOT001–025原状态除上述三项限定通过外不变，#1–7维持限定�
 - DOT001–026原约定范围仍限定VERIFIED，#1–7维持结案。真实Coding Agent与Phase2/3独立整体验收仍PARTIAL；旧v0.2.0 tag及资产摘要未变。
 
 仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
+
+
+## 审核记录 039 · 2027-01-02（UTC+8） — Exact GC window arithmetic and CLI edge matrix
+
+审核对象：main `e840485014220d2d58c51dc6300ea4d6f007540b`（相对038向前6、落后0，12文件）。独立模型 GPT-6.2 Astra Ultra。[CI53227357178](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53227357178) JDK17 job164832042294、JDK21 job164832042065各501/501，零失败/错误/跳过；CLIFlagRedactorAndBudgetEdgeTest各29/29、GcAnomalyAndPercentileMatrixTest各13/13（新增3）、ProfileAndBundleProvenanceFuzzTest各12/12。JDK17 9输入/12负控，JDK21 13输入（含1派生）/20负控与真实VT carrier控制通过。artifact18437265141/17286B SHA256 1d2b815c88fb99ac2a3ff17fb6a00fc3d975801ba64f280390b735324f202758（元数据、日志，未解包）。
+
+- **DOT-027 P2 VERIFIED（原小数暂停时间边界）**：GcLogParser:185–204,379–384 从原始十进制秒/毫秒字面值直接解析，ParsedGcLog:42–51精确倒推起点，GcComparabilityChecker:60–73,145–179使用BigDecimal算术与严格比较，GcSeriesAnalyzer:113–127精确合计、占比后转换输出。GcAnomalyAndPercentileMatrixTest:40–54,125–172用同进程Main.run gc入口执行原60.000s/60.001s相接样本（窗口1.1ms、总量1.1ms、占比0）、真实0.1ms间隙（非GC占比1/11）、真实0.001ms重叠拒判（空比率/series）；双JDK CI通过，非宽松epsilon。原范围限定验收，不是三个独立外部JAR进程的新实跑、任意时钟或采集精度证明；ISO墙钟仍取epoch毫秒，boot-epoch drift仍double，输出比例DECIMAL128后转double。
+- Main:85,101–109冲突脱敏参数双序拒绝。CliFlagRedactorAndBudgetEdgeTest:43–112 五命令异常路径、预算、参数及空/二进制文件控制；部分坏输入仅验证退出码及JSON对象。:116–137 九组合成脱敏文本和诊断标识保留是Redactor单元层验证，不是九组×五子命令的外部CLI证据；不能泛化真实数据无泄漏。
+- Provenance:217–241 时间转换改为Instant避免极值越界。ProfileAndBundleProvenanceFuzzTest:37–86 三类合成折叠栈、501/1024层、字典序碰撞和8次shuffle，:89–141 六类身份/时间场景、3/4子报告及正反组序，验证拒判后子报告保留及合成证据；非全部排列、跨物理JVM确认或生产捕获证明。
+- DOT026 tracker同步；DOT001–027原约定范围均限定VERIFIED，#1–7维持结案，无新增确定P1/P2。作者tracker的单独本地回执不作独立运行证据，真实Coding Agent及Phase2/3整体仍PARTIAL。旧v0.2.0 tag及资产摘要不变，不含后续修复。
+
+仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
