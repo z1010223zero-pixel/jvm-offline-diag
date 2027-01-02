@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Jstack ignores incomplete stack frames when comparing threads and reports the affected line. Histograms reject malformed JVM array descriptors before ranking.
 - Bundle correlation rejects empty method suffixes when matching profile classes. Bundle validation rejects links to refused reports and malformed compact refusals even when the byte count matches.
 - GC growth checks now compare decimal heap endpoints so an increase from 80.2 MB to 96.24 MB meets the inclusive 20% threshold.
 - GC semantic validation rejects non-finite or negative window, pause, heap and growth metrics, and pause shares above one.

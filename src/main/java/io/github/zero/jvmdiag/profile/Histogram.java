@@ -9,6 +9,8 @@ final class Histogram {
     private static final Pattern HEADER = Pattern.compile("num\\s+#instances\\s+#bytes\\s+class name(?:\\s+\\(module\\))?");
     private static final Pattern ROW = Pattern.compile("(\\d+):\\s+(\\d+)\\s+(\\d+)\\s+(\\S+)(?:\\s+\\([^)]*\\))?");
     private static final Pattern TOTAL = Pattern.compile("Total\\s+(\\d+)\\s+(\\d+)");
+    private static final Pattern ARRAY = Pattern.compile("\\[{1,255}(?:[BCDFIJSZ]|L[^\\[;]+;)");
+    private static final Pattern BRACKETED_ENDPOINT = Pattern.compile("\\[[0-9a-fA-F.]*:[0-9a-fA-F.:]+\\](?::\\d+)?");
     private final List<Row> rows = new ArrayList<>();
     private long instances, bytes, previousBytes = Long.MAX_VALUE;
     private int totalLine, rowCount;
@@ -39,6 +41,13 @@ final class Histogram {
         }
         var row = ROW.matcher(line);
         if (!row.matches()) throw new IllegalArgumentException();
+        String className = row.group(4);
+        // Check descriptors even beyond the retained ranking. Hidden class names can contain '/'.
+        // Bracketed network endpoints are opaque input for the redactor, not JVM descriptors.
+        if (className.startsWith("[") && !ARRAY.matcher(className).matches()
+                && !BRACKETED_ENDPOINT.matcher(className).matches()) {
+            throw new IllegalArgumentException();
+        }
         int rank = Integer.parseInt(row.group(1));
         rowCount++;
         if (rank != rowCount) throw new IllegalArgumentException();
@@ -48,7 +57,7 @@ final class Histogram {
         previousBytes = size;
         instances = Math.addExact(instances, count);
         bytes = Math.addExact(bytes, size);
-        if (rank <= top) rows.add(new Row(rank, count, size, Redactor.redact(row.group(4), redact),
+        if (rank <= top) rows.add(new Row(rank, count, size, Redactor.redact(className, redact),
                 evidence.range(number, number)));
     }
 
