@@ -419,3 +419,15 @@ DOT001–025原状态除上述三项限定通过外不变，#1–7维持限定�
 - DOT017/020/025 tracker同步与独立036限定VERIFIED一致；DOT001–026现有约定范围均限定VERIFIED，#1–7维持结案。未见本diff确定新增P1/P2。独立Phase2/3和真实Coding Agent E2E仍未完成，旧v0.2.0 tag与资产摘要不变，不含后续修复。
 
 仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
+
+
+## 审核记录 038 · 2027-01-02（UTC+8） — GC fractional-duration and byte-budget matrix
+
+审核对象：main `02a38d549aa68c4d603d233b7b99254bbab6bd03`（相对037向前4、落后0，3文件）。独立模型 GPT-6.2 Astra Ultra。[CI53220600625](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53220600625) JDK17 job164810041764、JDK21 job164810041989各457/457，零失败/错误/跳过；新增DeterminismAndBudgetSweepMatrixTest各42/42、GcAnomalyAndPercentileMatrixTest各10/10。JDK17 9输入/12负控，JDK21 13输入（含1派生）/20负控与真实VT carrier控制通过。artifact18434076400/17246B SHA256 1b77a882a595047d36ad5344e1053b35181e5368dd129ba36f076d6b80466ec9（元数据、日志，未解包）。
+
+- GcLogParser:191–194 先按十进制指数缩放再解析，修复先转double再乘1000的整毫秒边界误差；GcAnomalyAndPercentileMatrixTest:41–101 对99/100/101样本p50/p95、总量、全零及1100个相接1ms暂停进行有限验证。p99仅为测试中解析样本排序索引，冻结schema无p99字段，不是生产输出验证。:103–193覆盖同ID不同阶段、瞬时堆峰、轮转重叠/相接；不代表任意时钟或真实GC采集全覆盖。
+- DeterminismAndBudgetSweepMatrixTest:28–88 五种subcommand×8个预算档同进程Main.run两次、stdout字节一致、验收严格JSON和预算；实际存在truncation_summary时检查实际字节数，低于8192允许明确最小报告无法容纳的错误。:92–127 重复Unicode栈、恰好预算/减一、500000/500001物理行限额。不是跨进程/平台/所有输入的确定性证明。
+- **DOT-027 P2 OPEN — fractional STW duration/window arithmetic.** ParsedGcLog:26–30和GcComparabilityChecker:60–66,142–166仍用二进制浮点数相减后严格比较。合成标准精度的单份仅uptime G1日志，两条不同GC ID、无显式start的完整Pause Young摘要结束于60.000s、60.001s，持续0.100ms、1.000ms；数学上两区间首尾相接，窗口1.100ms、非GC占比0。独立算术核对：60001-(60000-0.1)=1.0999999999985448，小于暂停总量1.1，可能产生INVALID_WINDOW_OVERFLOW及INSUFFICIENT_EVIDENCE、空占比；不是重叠检查本身失败，也不代表事件/总量全丢。旧残余而非本次引入；静态路径及独立算术，未实际运行该CLI反例，未观测真实采集误诊。建议在声明的时钟与时长精度内做准确运算或严格有界误差处理，新增真实CLI合成相接、正间隙和真重叠负控，避免宽松容差吞掉真实重叠。
+- DOT001–026原约定范围仍限定VERIFIED，#1–7维持结案。真实Coding Agent与Phase2/3独立整体验收仍PARTIAL；旧v0.2.0 tag及资产摘要未变。
+
+仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
