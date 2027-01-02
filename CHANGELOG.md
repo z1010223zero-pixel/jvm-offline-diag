@@ -10,6 +10,7 @@
 - GC window and overlap checks use exact decimal arithmetic for fractional stop-the-world pauses (`521df03`).
 - Bundle provenance compares timestamps as instants to avoid overflow (`7934f94`).
 - `FoldedStacks` redacts frame names before tie-breaking and compares sample counts with `Long.compare` so tied frames cannot leak raw secret ordering or overflow near `Long.MAX_VALUE`.
+- `LockAnalyzer` and `ThreadPoolAnalyzer` break tied waiter counts / pool totals deterministically by `lock_id` and redacted `pool_pattern`.
 
 ### Tests
 
