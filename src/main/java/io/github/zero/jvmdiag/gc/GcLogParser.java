@@ -159,8 +159,36 @@ public final class GcLogParser {
         }
 
         EvidenceItem evidence(Integer gc, Type type, Time t, int from, String raw) {
+            return evidenceWithType(gc, type == null ? null : type.name(), t, from, raw);
+        }
+
+        EvidenceItem evidenceWithType(Integer gc, String eventType, Time t, int from, String raw) {
             return new EvidenceItem("ev-" + id + "-" + line, id, t.raw(), List.of(from, line),
-                    gc, type == null ? null : type.name(), Redactor.redact(raw, redact));
+                    gc, eventType, Redactor.redact(raw, redact));
+        }
+
+        String deriveRedactedCause(String rawCause, boolean hasStart, boolean hasHeap, String redactedExcerpt) {
+            if (!redact) return rawCause;
+            if (hasStart && !redactedExcerpt.contains("\n")) return "[REDACTED_SECRET]";
+            String closing = hasStart
+                    ? redactedExcerpt.substring(redactedExcerpt.lastIndexOf('\n') + 1)
+                    : redactedExcerpt;
+            var d = DECORATOR.matcher(closing);
+            int pos = 0;
+            while (d.region(pos, closing.length()).lookingAt()) pos = d.end();
+            String text = closing.substring(pos).trim();
+            var match = ID.matcher(text);
+            if (!match.matches()) return "[REDACTED_SECRET]";
+            String rMsg = match.group(2);
+            var rHeap = HEAP.matcher(rMsg);
+            var rDur = MS.matcher(rMsg);
+            boolean rHasHeap = rHeap.find();
+            if (rHasHeap != hasHeap) return "[REDACTED_SECRET]";
+            if (!(rHasHeap ? rDur.region(rHeap.end(), rMsg.length()).matches() : rDur.find())) {
+                return "[REDACTED_SECRET]";
+            }
+            int end = rHasHeap ? rHeap.start() : rDur.start();
+            return Redactor.redact(rMsg.substring(0, end).trim(), true);
         }
 
         void accept(String raw) {
@@ -382,11 +410,8 @@ public final class GcLogParser {
             String cause = msg.substring(0, hasHeap ? heap.start() : duration.start()).trim();
             String rawExcerpt = start == null ? raw : start.raw() + "\n" + raw;
             EvidenceItem ev = evidence(gc, type, t, from, rawExcerpt);
-            // If multi-line redaction spanned start+end (e.g. a PEM block crossing the newline), redact cause conservatively.
-            String redactedCause = redact && start != null && !ev.excerpt().contains("\n")
-                    && ev.excerpt().contains("[REDACTED_SECRET]")
-                    ? "[REDACTED_SECRET]"
-                    : Redactor.redact(cause, redact);
+            // Derive cause from the full-boundary redacted excerpt so decorator/multi-line redaction never narrows on cause.
+            String redactedCause = deriveRedactedCause(cause, start != null, hasHeap, ev.excerpt());
             List<Marker> markers = start == null ? List.of() : start.markers();
             if (!cycle && pendingMarkers.containsKey(gc)) {
                 var earlier = pendingMarkers.remove(gc);
@@ -410,7 +435,7 @@ public final class GcLogParser {
             if (markerKind != null) {
                 var markers = open == null ? pendingMarkers.computeIfAbsent(gc, ignored -> new ArrayList<>())
                         : open.markers();
-                markers.add(new Marker(markerKind, evidence(gc, open == null ? null : open.type(), t, line, raw)));
+                markers.add(new Marker(markerKind, evidenceWithType(gc, markerKind.name(), t, line, raw)));
             }
             if (open == null) return;
             var region = REGION.matcher(msg);

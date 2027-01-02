@@ -188,12 +188,14 @@ public final class GcSemanticValidator {
                         errors.add("Confirmed fact evidence type/excerpt mismatch for JVM_REPORTED_FULL_GC");
                 }
                 case "JVM_REPORTED_TO_SPACE_EXHAUSTED" -> {
-                    if (!(lower.contains("to-space exhausted") || (r.redacted() && excerpt.contains("[REDACTED_SECRET]"))))
-                        errors.add("Confirmed fact evidence excerpt mismatch for JVM_REPORTED_TO_SPACE_EXHAUSTED");
+                    if (!"TO_SPACE_EXHAUSTED".equals(ev.gcEventType())
+                            || !(lower.contains("to-space exhausted") || (r.redacted() && excerpt.contains("[REDACTED_SECRET]"))))
+                        errors.add("Confirmed fact evidence type/excerpt mismatch for JVM_REPORTED_TO_SPACE_EXHAUSTED");
                 }
                 case "JVM_REPORTED_EVACUATION_FAILURE" -> {
-                    if (!(lower.contains("evacuation failure") || (r.redacted() && excerpt.contains("[REDACTED_SECRET]"))))
-                        errors.add("Confirmed fact evidence excerpt mismatch for JVM_REPORTED_EVACUATION_FAILURE");
+                    if (!"EVACUATION_FAILURE".equals(ev.gcEventType())
+                            || !(lower.contains("evacuation failure") || (r.redacted() && excerpt.contains("[REDACTED_SECRET]"))))
+                        errors.add("Confirmed fact evidence type/excerpt mismatch for JVM_REPORTED_EVACUATION_FAILURE");
                 }
             }
         }

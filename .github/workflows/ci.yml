@@ -128,50 +128,64 @@ jobs:
           assert math.isclose(hit['signals'][0]['details']['delta_pct'], 20.0, abs_tol=1e-12), hit['signals'][0]
           assert miss['signals'] == [], miss['signals']
           EOF
-          # External shaded-JAR process verification for full/compact GC redaction boundaries and MarkerKind preservation (DOT-032/DOT-033).
+          # External shaded-JAR process verification for full/mid-budget/compact GC redaction boundaries and typed marker evidence (DOT-032/DOT-033/DOT-035).
           mkdir -p /tmp/diag-out-gc-dot033
-          cat > /tmp/diag-out-gc-dot033/complete.log << 'EOF'
-          [0s][info][gc] Using G1
-          [1s][info][gc,start] GC(7) Pause Young (Normal)
-          [1s][-----BEGIN PRIVATE KEY-----][SYNTH_PEM_ALPHA_9991][gc] GC(7) To-space exhausted
-          [1s][-----BEGIN PRIVATE KEY-----][SYNTH_PEM_BETA_9992][gc] GC(7) Evacuation Failure
-          [1.002s][info][gc] GC(7) Pause Young (Normal) 50M->10M(128M) 2ms
-          [2s][info][gc,start] GC(8) Pause Full (-----BEGIN PRIVATE KEY-----)
-          [2.5s][info][gc] GC(8) Pause Full (SYNTH_PEM_MULTILINE_9993 -----END PRIVATE KEY-----) 90M->20M(128M) 500ms
-          EOF
-          cat > /tmp/diag-out-gc-dot033/incomplete.log << 'EOF'
-          [0s][info][gc] Using G1
-          [1s][-----BEGIN PRIVATE KEY-----][SYNTH_PEM_INCOMPLETE_9995][gc] GC(9) Pause Young (Normal)
-          EOF
-          java -jar "$JAR" gc /tmp/diag-out-gc-dot033/complete.log --no-redact > /tmp/diag-out-gc-dot033/complete-raw.json
-          java -jar "$JAR" gc /tmp/diag-out-gc-dot033/complete.log > /tmp/diag-out-gc-dot033/complete-redacted.json
-          java -jar "$JAR" gc /tmp/diag-out-gc-dot033/complete.log --max-bytes 900 > /tmp/diag-out-gc-dot033/complete-compact.json
-          java -jar "$JAR" gc /tmp/diag-out-gc-dot033/incomplete.log --no-redact > /tmp/diag-out-gc-dot033/incomplete-raw.json
-          java -jar "$JAR" gc /tmp/diag-out-gc-dot033/incomplete.log > /tmp/diag-out-gc-dot033/incomplete-redacted.json
-          java -jar "$JAR" gc /tmp/diag-out-gc-dot033/incomplete.log --max-bytes 900 > /tmp/diag-out-gc-dot033/incomplete-compact.json
-          python3 scripts/validate_schema.py schemas/gc-report-v1.json /tmp/diag-out-gc-dot033/*.json
           python3 - << 'EOF'
-          import json, pathlib
-          d = pathlib.Path('/tmp/diag-out-gc-dot033')
-          c_raw = (d / 'complete-raw.json').read_text()
-          c_red = (d / 'complete-redacted.json').read_text()
-          c_cmp = (d / 'complete-compact.json').read_text()
-          i_raw = (d / 'incomplete-raw.json').read_text()
-          i_red = (d / 'incomplete-redacted.json').read_text()
-          i_cmp = (d / 'incomplete-compact.json').read_text()
-          for m in ('SYNTH_PEM_ALPHA_9991', 'SYNTH_PEM_BETA_9992', 'SYNTH_PEM_MULTILINE_9993'):
-              assert m in c_raw, f'missing {m} in unredacted complete'
-              assert m not in c_red and m not in c_cmp, f'leaked {m}'
-          assert 'SYNTH_PEM_INCOMPLETE_9995' in i_raw
-          assert 'SYNTH_PEM_INCOMPLETE_9995' not in i_red and 'SYNTH_PEM_INCOMPLETE_9995' not in i_cmp
-          for txt in (c_red, c_cmp, i_red, i_cmp):
-              assert '-----BEGIN PRIVATE KEY-----' not in txt and '-----END PRIVATE KEY-----' not in txt
-          j_raw, j_red = json.loads(c_raw), json.loads(c_red)
-          expected = ['JVM_REPORTED_TO_SPACE_EXHAUSTED', 'JVM_REPORTED_EVACUATION_FAILURE', 'JVM_REPORTED_FULL_GC']
+          import json, pathlib, subprocess, glob
+          jar = sorted(p for p in glob.glob('target/jvm-offline-diag-*.jar') if 'original' not in p)[0]
+          pem_begin = '-' * 5 + 'BEGIN PRIVATE KEY' + '-' * 5
+          pem_end = '-' * 5 + 'END PRIVATE KEY' + '-' * 5
+          m1, m2, m3 = 'SYNTH_PEM_ALPHA_9991', 'SYNTH_PEM_BETA_9992', 'SYNTH_PEM_MULTILINE_9993'
+          m5, m6, m7 = 'SYNTH_PEM_INCOMPLETE_9995', 'SYNTH_SINGLE_CAUSE_9996', 'SYNTH_PAIRED_END_CAUSE_9997'
+          base = pathlib.Path('/tmp/diag-out-gc-dot033')
+          c_log = base / 'complete.log'
+          i_log = base / 'incomplete.log'
+          c_log.write_text(
+              '[0s][info][gc] Using G1\n'
+              '[1s][info][gc,start] GC(7) Pause Young (Normal)\n'
+              f'[1s][{pem_begin}][{m1}][gc] GC(7) To-space exhausted\n'
+              f'[1s][{pem_begin}][{m2}][gc] GC(7) Evacuation Failure\n'
+              '[1.002s][info][gc] GC(7) Pause Young (Normal) 50M->10M(128M) 2ms\n'
+              f'[2s][info][gc,start] GC(8) Pause Full ({pem_begin})\n'
+              f'[2.5s][info][gc] GC(8) Pause Full ({m3} {pem_end}) 90M->20M(128M) 500ms\n'
+              f'[3s][{pem_begin}][gc] GC(10) Pause Young (Normal) ({m6}) 50M->10M(128M) 2ms\n'
+              '[4s][info][gc,start] GC(11) Pause Full (System.gc())\n'
+              f'[4.5s][{pem_begin}][gc] GC(11) Pause Full ({m7}) 90M->20M(128M) 500ms\n',
+              encoding='utf-8'
+          )
+          i_log.write_text(
+              '[0s][info][gc] Using G1\n'
+              f'[1s][{pem_begin}][{m5}][gc] GC(9) Pause Young (Normal)\n',
+              encoding='utf-8'
+          )
+          def run_gc(log_path, args, out_name):
+              out = base / out_name
+              res = subprocess.run(['java', '-jar', jar, 'gc', str(log_path)] + args, capture_output=True, text=True, check=True)
+              out.write_text(res.stdout, encoding='utf-8')
+              subprocess.run(['python3', 'scripts/validate_schema.py', 'schemas/gc-report-v1.json', str(out)], check=True)
+              return res.stdout, json.loads(res.stdout)
+          c_raw, j_raw = run_gc(c_log, ['--no-redact'], 'c_raw.json')
+          c_red, j_red = run_gc(c_log, [], 'c_red.json')
+          c_cmp, _ = run_gc(c_log, ['--max-bytes', '900'], 'c_cmp.json')
+          mid_cap = len(c_raw.encode('utf-8')) - 20
+          c_mid_raw, j_mid_raw = run_gc(c_log, ['--no-redact', '--max-bytes', str(mid_cap)], 'c_mid_raw.json')
+          c_mid_red, j_mid_red = run_gc(c_log, ['--max-bytes', str(mid_cap)], 'c_mid_red.json')
+          i_raw, _ = run_gc(i_log, ['--no-redact'], 'i_raw.json')
+          i_red, _ = run_gc(i_log, [], 'i_red.json')
+          i_cmp, _ = run_gc(i_log, ['--max-bytes', '900'], 'i_cmp.json')
+          for m in (m1, m2, m3, m6, m7):
+              assert m in c_raw and m not in c_red and m not in c_cmp, m
+              assert m in c_mid_raw and m not in c_mid_red, m
+          assert j_mid_raw['budget_exceeded'] is False and j_mid_raw['truncation_summary'] is not None
+          assert j_mid_red['budget_exceeded'] is False
+          assert m5 in i_raw and m5 not in i_red and m5 not in i_cmp
+          expected = ['JVM_REPORTED_TO_SPACE_EXHAUSTED', 'JVM_REPORTED_EVACUATION_FAILURE', 'JVM_REPORTED_FULL_GC', 'JVM_REPORTED_FULL_GC']
           assert [f['code'] for f in j_raw['confirmed_facts']] == expected
           assert [f['code'] for f in j_red['confirmed_facts']] == expected
           ranges = [j_red['evidence'][f['evidence_ids'][0]]['raw_line_range'] for f in j_red['confirmed_facts']]
-          assert ranges == [[3, 3], [4, 4], [6, 7]], ranges
+          assert ranges == [[3, 3], [4, 4], [6, 7], [9, 10]], ranges
+          ev_types = [j_red['evidence'][f['evidence_ids'][0]]['gc_event_type'] for f in j_red['confirmed_facts']]
+          assert ev_types == ['TO_SPACE_EXHAUSTED', 'EVACUATION_FAILURE', 'G1_FULL', 'G1_FULL'], ev_types
           assert len(c_cmp.encode('utf-8')) <= 900 and len(i_cmp.encode('utf-8')) <= 900
           EOF
 

@@ -72,30 +72,37 @@ class GcLogParserAdversarialFuzzTest extends GcTestSupport {
     }
 
     @Test void markerFactCodeIsPreservedWhenRedactionCoversTrailingLine() throws Exception {
-        // DOT-032 + DOT-033 regression: synthetic, secret-free truncated PEM markers across decorators and
+        // DOT-032 + DOT-033 + DOT-035 regression: synthetic, secret-free truncated PEM markers across decorators and
         // multi-line start/end excerpts must be redacted conservatively without narrowing full-line or
         // multi-line redaction boundaries, while preserving parsed MarkerKind, line ranges, and validator closure.
+        String pemBegin = "-".repeat(5) + "BEGIN PRIVATE KEY" + "-".repeat(5);
+        String pemEnd = "-".repeat(5) + "END PRIVATE KEY" + "-".repeat(5);
         String m1 = "SYNTH_PEM_ALPHA_9991";
         String m2 = "SYNTH_PEM_BETA_9992";
         String m3 = "SYNTH_PEM_MULTILINE_9993";
         String m4 = "SYNTH_PEM_PENDING_9994";
         String m5 = "SYNTH_PEM_INCOMPLETE_9995";
+        String m6 = "SYNTH_SINGLE_CAUSE_9996";
+        String m7 = "SYNTH_PAIRED_END_CAUSE_9997";
         var complete = log(HEADER + START
-                + "[1s][-----BEGIN PRIVATE KEY-----][" + m1 + "][gc] GC(7) To-space exhausted\n"
-                + "[1s][-----BEGIN PRIVATE KEY-----][" + m2 + "][gc] GC(7) Evacuation Failure\n"
+                + "[1s][" + pemBegin + "][" + m1 + "][gc] GC(7) To-space exhausted\n"
+                + "[1s][" + pemBegin + "][" + m2 + "][gc] GC(7) Evacuation Failure\n"
                 + END
-                + "[2s][info][gc,start] GC(8) Pause Full (-----BEGIN PRIVATE KEY-----)\n"
-                + "[2.5s][info][gc] GC(8) Pause Full (" + m3 + " -----END PRIVATE KEY-----) 90M->20M(128M) 500ms\n");
+                + "[2s][info][gc,start] GC(8) Pause Full (" + pemBegin + ")\n"
+                + "[2.5s][info][gc] GC(8) Pause Full (" + m3 + " " + pemEnd + ") 90M->20M(128M) 500ms\n"
+                + "[3s][" + pemBegin + "][gc] GC(10) Pause Young (Normal) (" + m6 + ") 50M->10M(128M) 2ms\n"
+                + "[4s][info][gc,start] GC(11) Pause Full (System.gc())\n"
+                + "[4.5s][" + pemBegin + "][gc] GC(11) Pause Full (" + m7 + ") 90M->20M(128M) 500ms\n");
         var pending = log(HEADER
-                + "[1s][-----BEGIN PRIVATE KEY-----][" + m4 + "][gc] GC(8) To-space exhausted\n"
+                + "[1s][" + pemBegin + "][" + m4 + "][gc] GC(8) To-space exhausted\n"
                 + "[1.002s][info][gc] GC(8) Pause Young (Normal) 50M->10M(128M) 2ms\n");
         var incomplete = log(HEADER
-                + "[1s][-----BEGIN PRIVATE KEY-----][" + m5 + "][gc] GC(9) Pause Young (Normal)\n");
+                + "[1s][" + pemBegin + "][" + m5 + "][gc] GC(9) Pause Young (Normal)\n");
         var analyzer = new GcAnalyzer(mapper);
         var validator = new GcSemanticValidator(mapper);
         var cases = List.of(
-                new Object[]{complete, List.of("JVM_REPORTED_TO_SPACE_EXHAUSTED", "JVM_REPORTED_EVACUATION_FAILURE", "JVM_REPORTED_FULL_GC"),
-                        List.of(m1, m2, m3), List.of(List.of(3, 3), List.of(4, 4), List.of(6, 7))},
+                new Object[]{complete, List.of("JVM_REPORTED_TO_SPACE_EXHAUSTED", "JVM_REPORTED_EVACUATION_FAILURE", "JVM_REPORTED_FULL_GC", "JVM_REPORTED_FULL_GC"),
+                        List.of(m1, m2, m3, m6, m7), List.of(List.of(3, 3), List.of(4, 4), List.of(6, 7), List.of(9, 10))},
                 new Object[]{pending, List.of("JVM_REPORTED_TO_SPACE_EXHAUSTED"),
                         List.of(m4), List.of(List.of(2, 2))},
                 new Object[]{incomplete, List.of(), List.of(m5), List.of()});
@@ -117,8 +124,8 @@ class GcLogParserAdversarialFuzzTest extends GcTestSupport {
                 assertTrue(redactedJson.getBytes(UTF_8).length <= cap);
                 assertEquals(List.of(), validator.validate(redacted, cap));
                 for (String marker : markers) assertFalse(redactedJson.contains(marker), "marker leaked in redacted output: " + marker);
-                assertFalse(redactedJson.contains("-----BEGIN PRIVATE KEY-----"), redactedJson);
-                assertFalse(redactedJson.contains("-----END PRIVATE KEY-----"), redactedJson);
+                assertFalse(redactedJson.contains(pemBegin), redactedJson);
+                assertFalse(redactedJson.contains(pemEnd), redactedJson);
                 if (cap == 12288) {
                     assertEquals(expectedFacts, redacted.confirmedFacts().stream().map(GcReport.Finding::code).toList());
                     for (int i = 0; i < expectedRanges.size(); i++) {
@@ -129,6 +136,42 @@ class GcLogParserAdversarialFuzzTest extends GcTestSupport {
                 }
             }
         }
+        // Same-budget partial pruning control (DOT-033): verify markers still reach unredacted output when
+        // gc_causes_top is pruned under a mid-sized cap, and disappear at that exact same cap when redacted.
+        var unredFull = analyzer.analyze(List.of(complete), new GcAnalyzer.Options(false, 12288, 30, 1_000_000, 5000));
+        int midCap = mapper.writeValueAsString(unredFull).getBytes(UTF_8).length - 20;
+        var unredMid = analyzer.analyze(List.of(complete), new GcAnalyzer.Options(false, midCap, 30, 1_000_000, 5000));
+        var redMid = analyzer.analyze(List.of(complete), new GcAnalyzer.Options(true, midCap, 30, 1_000_000, 5000));
+        assertFalse(unredMid.budgetExceeded());
+        assertNotNull(unredMid.truncationSummary());
+        String unredMidJson = mapper.writeValueAsString(unredMid);
+        String redMidJson = mapper.writeValueAsString(redMid);
+        assertEquals(List.of(), validator.validate(unredMid, midCap));
+        assertEquals(List.of(), validator.validate(redMid, midCap));
+        for (String marker : List.of(m1, m2, m3, m6, m7)) {
+            assertTrue(unredMidJson.contains(marker), "marker must still reach mid-budget unredacted JSON: " + marker);
+            assertFalse(redMidJson.contains(marker), "marker leaked in mid-budget redacted JSON: " + marker);
+        }
+
+        // DOT-035 regression: swapping evidence_ids between adjacent redacted TO_SPACE_EXHAUSTED and
+        // EVACUATION_FAILURE facts on the same gc_id must be rejected by GcSemanticValidator.
+        var redFull = analyzer.analyze(List.of(complete), new GcAnalyzer.Options(true, 12288, 30, 1_000_000, 5000));
+        var toSpace = redFull.confirmedFacts().get(0);
+        var evacFail = redFull.confirmedFacts().get(1);
+        assertEquals("TO_SPACE_EXHAUSTED", redFull.evidence().get(toSpace.evidenceIds().get(0)).gcEventType());
+        assertEquals("EVACUATION_FAILURE", redFull.evidence().get(evacFail.evidenceIds().get(0)).gcEventType());
+        var swappedFacts = List.of(
+                new GcReport.Finding(toSpace.code(), toSpace.summary(), toSpace.details(), evacFail.evidenceIds()),
+                new GcReport.Finding(evacFail.code(), evacFail.summary(), evacFail.details(), toSpace.evidenceIds()),
+                redFull.confirmedFacts().get(2),
+                redFull.confirmedFacts().get(3));
+        var swappedReport = new GcReport(redFull.schemaVersion(), redFull.toolVersion(), redFull.sourceType(),
+                redFull.redacted(), redFull.budgetExceeded(), redFull.truncationSummary(), redFull.inputs(),
+                redFull.comparability(), swappedFacts, redFull.signals(), redFull.refusals(),
+                redFull.summary(), redFull.evidence(), redFull.parseWarnings());
+        var swapErrors = validator.validate(swappedReport, 12288);
+        assertTrue(swapErrors.stream().anyMatch(e -> e.contains("JVM_REPORTED_TO_SPACE_EXHAUSTED")), swapErrors.toString());
+        assertTrue(swapErrors.stream().anyMatch(e -> e.contains("JVM_REPORTED_EVACUATION_FAILURE")), swapErrors.toString());
     }
 
     @Test void brokenSummaryCannotBorrowAnotherDuration() throws Exception {
@@ -175,4 +218,3 @@ class GcLogParserAdversarialFuzzTest extends GcTestSupport {
         }
     }
 }
-
