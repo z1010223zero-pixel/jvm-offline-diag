@@ -488,3 +488,16 @@ DOT001–025原状态除上述三项限定通过外不变，#1–7维持限定�
 - DOT029仍OPEN，GC生产代码无修改；001–028原范围限定VERIFIED，#1–7维持结案。其他作者自建Issue未修改。真实Coding Agent及Phase2/3独立验收仍PARTIAL；旧v0.2.0 tag/发布资产摘要未变。
 
 仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
+
+
+## 审核记录 044 · 2027-01-02（UTC+8） — Exact heap growth and Java leaf matching
+
+审核对象：main `6b4335618da1d5669bc02e7111ff957c84debc16`（相对043向前4、落后0，11文件）。独立模型 GPT-6.2 Astra Ultra。[CI53261485175](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53261485175) JDK17 job164941308787、JDK21 job164941308407各587/587，零失败/错误/跳过；GcTrendAndComparabilityEdgeMatrixTest 11/11、BundlePrunerAndValidatorEdgeMatrixTest 48/48、JstackAndHistogramAdversarialEdgeTest 18/18。JDK17 9输入/12负控，JDK21 13输入（含1派生）/20负控及真实VT carrier控制通过。artifact18451530294/17275B SHA256 60ffe4a1516d9941dfedef1a14a6f9a9f0b1f220e0a81e8e9e3e8532d48f6de8（元数据、日志，未解包）。
+
+- **DOT029 P2 VERIFIED（原限定门槛）**：GcLogParser:99–105,386–394 保留原始十进制堆量乘1024相应幂的exact bytes；GcTrendAnalyzer:17–50以精确字节判断16MiB、20%及单调性。GcTrendAndComparabilityEdgeMatrixTest:97–147原100000025B→120000030B正例、低1B负例、恰16MiB及低1B、四组B/K/M/G等价值均通过；Main.run同进程核对原正例JSON。作者另次444项/外部JAR回执不等于本次独立执行；非每种JVM采集、任意浮点量或真实内存泄漏认证。
+- **DOT030 P2 VERIFIED（原限定门槛）**：BundleAnalyzer:14–19,136–153只在相关性升级时限制Java方法及明确支持的_[j]/_[i]后缀；BundlePrunerAndValidatorEdgeMatrixTest:68–101七个正例、十一个负例（含原unknown、非法修饰和斜杠边界），负例保留原叶且降为ARTIFACT_SET，并拒绝显式伪造basis。不是任意profiler命名兼容或跨工件因果。
+- JstackParser:416–430排除缺失完整非空括号位置的栈帧，保留原文，单dump只报首次；JstackAndHistogramAdversarialEdgeTest:44–97限定合成截断帧/锁、深层2048 monitor、虚拟标记隔离及重复样本预算，不是全栈语法解析。Histogram:12,42–61检查数组描述符包含有效维数/元素形式及低于排名截取的坏行，Test:105–139有限坏行、Long边界、隐藏类及合法数组对照。
+- **DOT031 P2 OPEN — Array reference class-name segment validation.** Histogram:12,42–61对象数组元素仅检查非空且不含方括号或分号，合成直方图行 `1: 1 8 [Lpkg..Widget;` 配 `Total 1 8` 仍符合规则并被排名；相邻类名分隔符产生空段。ProfileAnalyzer:66–85因此可能给出已核对总量的报告而非INVALID_INPUT。建议只针对引用类型描述符严格校验非空类名段，保留支持的隐藏类及分隔形式。同表合法`[Lpkg.Widget;`正控、异常行低于--top负控；现有Test:110–139未覆盖空段。源码推导，未独立运行该新增CLI反例，没有实际错误诊断观测。
+- DOT001–030原范围限定VERIFIED（tracker029/030待同步），#1–7维持结案。独立真实Coding Agent及Phase2/3仍PARTIAL；旧v0.2.0发布资产摘要不变。
+
+仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
