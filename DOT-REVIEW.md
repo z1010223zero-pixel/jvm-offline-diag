@@ -501,3 +501,13 @@ DOT001–025原状态除上述三项限定通过外不变，#1–7维持限定�
 - DOT001–030原范围限定VERIFIED（tracker029/030待同步），#1–7维持结案。独立真实Coding Agent及Phase2/3仍PARTIAL；旧v0.2.0发布资产摘要不变。
 
 仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
+
+
+## 审核记录 045 · 2027-01-02（UTC+8） — Array reference name segment validation
+
+审核对象：main `0c6d10fda9370fb2e163473faa8dfb3ce343871f`（相对044向前2、落后0，4文件）。独立模型 GPT-6.2 Astra Ultra。[CI53265399702](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53265399702) JDK17 job164953603804、JDK21 job164953604077各599/599，零失败/错误/跳过；JstackAndHistogramAdversarialEdgeTest 30/30。JDK17 9输入/12负控，JDK21 13输入（含1派生）/20负控及真实VT carrier控制通过。artifact18451339409/17231B SHA256 c5b3ea5af2b97089ac8e27322a0c3d886edcd82baee5336a268aad0712099264（元数据、日志，未解包）。
+
+- **DOT031 P2 VERIFIED（原限定门槛）**：Histogram:12,42–61在top截取前校验非空类名段；JstackAndHistogramAdversarialEdgeTest:110–119使用第一合法行+第二坏行、总数精确配平2/16、--top 1，要求INVALID_INPUT、summary=null、evidence为空，直接覆盖原反例；:121–128点/斜杠/隐藏类/默认包四个合法描述符及10/160总量与排名。:135–142十个新增单行负例的Total 2/2与行本身1/8不配平，但ProfileAnalyzer:68–79单独总量不符会返回TOTAL_MISMATCH且保留summary，而测试明确要求INVALID_INPUT及无summary/evidence，故不会只因总量不符而通过。仍建议用配平总量提高单一变量清晰度；不把作者另次456项/外部JAR回执当本次独立运行，也不泛化所有JVMS描述符或真实采集语法。
+- DOT029/030 tracker已同步，DOT031待同步；DOT001–031原限定范围VERIFIED，#1–7维持结案。本次无新增确定P1/P2。ROADMAP继续区分原作者Agent回执和当前独立真实Coding Agent/Phase2/3整体验收（PARTIAL）；旧v0.2.0 tag及发布资产摘要不变。
+
+仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
