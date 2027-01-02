@@ -30,13 +30,21 @@ public record ParsedGcLog(InputFileMeta input, List<Event> events, List<Evidence
     public record Delta(double before, double after) {}
 
     public record Event(Type type, Time start, Time end, double duration, BigDecimal durationExact,
-                        Double before, Double after, Double capacity, String cause,
-                        Map<String, Delta> deltas, List<EvidenceItem> markers, EvidenceItem evidence) {
+                        Double before, Double after, Double capacity,
+                        BigDecimal beforeBytesExact, BigDecimal afterBytesExact, BigDecimal capacityBytesExact,
+                        String cause, Map<String, Delta> deltas, List<EvidenceItem> markers, EvidenceItem evidence) {
+        private static final BigDecimal BYTES_PER_MIB = BigDecimal.valueOf(1024L * 1024L);
+
         public Event(Type type, Time start, Time end, double duration, Double before, Double after,
                      Double capacity, String cause, Map<String, Delta> deltas, List<EvidenceItem> markers,
                      EvidenceItem evidence) {
             this(type, start, end, duration, BigDecimal.valueOf(duration), before, after, capacity,
+                    toBytes(before), toBytes(after), toBytes(capacity),
                     cause, deltas, markers, evidence);
+        }
+
+        private static BigDecimal toBytes(Double mb) {
+            return mb == null || !Double.isFinite(mb) ? null : BigDecimal.valueOf(mb).multiply(BYTES_PER_MIB);
         }
 
         public BigDecimal startMsExact(boolean wallClock) {

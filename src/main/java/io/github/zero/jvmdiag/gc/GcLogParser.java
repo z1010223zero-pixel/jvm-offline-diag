@@ -96,6 +96,13 @@ public final class GcLogParser {
         }
     }
 
+    private static final BigDecimal KIB = BigDecimal.valueOf(1024L);
+
+    private static BigDecimal exactBytes(String token) {
+        int unit = "BKMGTP".indexOf(token.charAt(token.length() - 1));
+        return new BigDecimal(token.substring(0, token.length() - 1)).multiply(KIB.pow(unit));
+    }
+
     private static double mb(String token) {
         int unit = "BKMGTP".indexOf(token.charAt(token.length() - 1));
         return Math.scalb(Double.parseDouble(token.substring(0, token.length() - 1)), (unit - 2) * 10);
@@ -379,7 +386,10 @@ public final class GcLogParser {
             BigDecimal durationExact = new BigDecimal(duration.group(1));
             events.add(new Event(type, start == null ? null : start.start(), t, durationExact.doubleValue(), durationExact,
                     hasHeap ? mb(heap.group(1)) : null, hasHeap ? mb(heap.group(2)) : null,
-                    hasHeap ? mb(heap.group(3)) : null, Redactor.redact(cause, redact),
+                    hasHeap ? mb(heap.group(3)) : null,
+                    hasHeap ? exactBytes(heap.group(1)) : null, hasHeap ? exactBytes(heap.group(2)) : null,
+                    hasHeap ? exactBytes(heap.group(3)) : null,
+                    Redactor.redact(cause, redact),
                     start == null ? Map.of() : start.deltas(), markers,
                     evidence(gc, type, t, from, excerpt)));
         }

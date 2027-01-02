@@ -66,12 +66,38 @@ class BundlePrunerAndValidatorEdgeMatrixTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"app.Other.run", "app.Widget.", "app.Widget/"})
-    void unrelatedOrIncompleteLeafCannotSupportSharedClass(String frame) throws Exception {
+    @ValueSource(strings = {
+            "app.Widget.run", "app/Widget.run", "app.Widget.<init>", "app.Widget.<clinit>",
+            "app.Widget.lambda$run$0", "app.Widget.run_[j]", "app.Widget.<init>_[i]"
+    })
+    void supportedJavaLeafFormatsUpgradeToSharedProfileClass(String frame) throws Exception {
         var root = profiles("10:00:00Z", frame, "app.Widget");
+        assertEquals("COMPARABLE", root.at("/comparability/status").asText());
+        assertEquals("SHARED_PROFILE_CLASS", root.at("/signals/0/basis").asText());
+        assertTrue(root.get("confirmed_facts").isEmpty());
+        assertFalse(root.get("leak_confirmed").asBoolean());
+        BundleSemanticValidator.validate(JSON, root, 12288);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "app.Other.run", "app.Widget.", "app.Widget/", "app.Widget/run",
+            "app.Widget.[unknown]", "app.Widget.[jitted]", "app.Widget.run_[k]",
+            "app.Widget.run_[1]", "app.Widget.123", "app.Widget.<bad>", "app.Widget.run extra"
+    })
+    void unrelatedOrUnsupportedLeafFallsBackToArtifactSet(String frame) throws Exception {
+        var root = profiles("10:00:00Z", frame, "app.Widget");
+        assertEquals("COMPARABLE", root.at("/comparability/status").asText());
+        assertEquals(frame, root.at("/reports/0/summary/top_self/0/frame").asText());
         assertEquals("ARTIFACT_SET", root.at("/signals/0/basis").asText());
         assertTrue(root.get("confirmed_facts").isEmpty());
         assertEquals("RETENTION_UNSUPPORTED", root.at("/reports/1/refusals/0/code").asText());
+        BundleSemanticValidator.validate(JSON, root, 12288);
+
+        // Forging SHARED_PROFILE_CLASS on an unsupported leaf must fail semantic validation.
+        ObjectNode forged = root.deepCopy();
+        ((ObjectNode) forged.at("/signals/0")).put("basis", "SHARED_PROFILE_CLASS");
+        assertThrows(IllegalStateException.class, () -> BundleSemanticValidator.validate(JSON, forged, 12288));
     }
 
     @Test void deadlockAndHealthyYoungCollectionDoNotImplyCauseOrLeak() throws Exception {

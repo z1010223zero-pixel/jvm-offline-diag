@@ -14,6 +14,9 @@ public final class BundleAnalyzer {
     private static final String IDENTIFIER = "\\p{javaJavaIdentifierStart}\\p{javaJavaIdentifierPart}*+";
     private static final java.util.regex.Pattern CLASS_NAME =
             java.util.regex.Pattern.compile(IDENTIFIER + "(?:\\." + IDENTIFIER + ")*+");
+    // Supported Java leaf method names: standard identifier or <init>/<clinit> (optional _[j]/_[i] stripped first).
+    private static final java.util.regex.Pattern JAVA_LEAF_METHOD =
+            java.util.regex.Pattern.compile("<init>|<clinit>|" + IDENTIFIER);
     private final ObjectMapper mapper;
 
     public BundleAnalyzer(ObjectMapper mapper) { this.mapper = mapper; }
@@ -133,10 +136,16 @@ public final class BundleAnalyzer {
         for (var report : reports) {
             if (observation(report) == null) continue;
             for (var frame : report.at("/summary/top_self")) {
-                String name = frame.get("frame").asText().replace('/', '.');
-                int method = name.lastIndexOf('.');
-                if (method < 1 || method == name.length() - 1) continue;
-                String row = classes.get(name.substring(0, method));
+                String raw = frame.get("frame").asText();
+                int method = raw.lastIndexOf('.');
+                if (method < 1 || method == raw.length() - 1) continue;
+                String className = raw.substring(0, method).replace('/', '.');
+                String methodName = raw.substring(method + 1);
+                if (methodName.endsWith("_[j]") || methodName.endsWith("_[i]")) {
+                    methodName = methodName.substring(0, methodName.length() - 4);
+                }
+                if (!JAVA_LEAF_METHOD.matcher(methodName).matches()) continue;
+                String row = classes.get(className);
                 if (row != null) {
                     ids.put("flame", frame.get("evidence_id").asText());
                     ids.put("histo", row);

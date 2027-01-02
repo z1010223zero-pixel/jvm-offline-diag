@@ -94,6 +94,59 @@ class GcTrendAndComparabilityEdgeMatrixTest extends GcTestSupport {
         assertEquals(20.0, r.signals().get(0).details().get("delta_pct"));
     }
 
+    @Test void exactByteEndpointsAndCrossUnitThresholdsRemainExact() throws Exception {
+        // DOT-029 regression: 100000025B -> 120000030B is exactly +20% and +19.07349 MiB (> 16 MiB).
+        String exactBytes = HEADER + """
+                [1s][gc] GC(1) Pause Young (Mixed) (G1 Evacuation Pause) 125M->100000025B(128M) 2.5ms
+                [2s][gc] GC(2) Pause Young (Mixed) (G1 Evacuation Pause) 125M->101M(128M) 2.5ms
+                [3s][gc] GC(3) Pause Young (Mixed) (G1 Evacuation Pause) 125M->106M(128M) 2.5ms
+                [4s][gc] GC(4) Pause Young (Mixed) (G1 Evacuation Pause) 125M->120000030B(128M) 2.5ms
+                """;
+        var exact = analyze(exactBytes);
+        assertEquals(1, exact.signals().size());
+        assertEquals(20.0, exact.signals().get(0).details().get("delta_pct"));
+        assertTrue(validator.validate(exact, 12288).isEmpty());
+
+        // 1 byte below exact 20% threshold must not emit a growth signal.
+        assertTrue(analyze(exactBytes.replace("120000030B", "120000029B")).signals().isEmpty());
+
+        // Exact 16 MiB (16777216B) floor vs 1 byte below (16777215B), both > 20%.
+        String floorBytes = HEADER + """
+                [1s][gc] GC(1) Pause Young (Mixed) (G1 Evacuation Pause) 125M->80000000B(128M) 2.5ms
+                [2s][gc] GC(2) Pause Young (Mixed) (G1 Evacuation Pause) 125M->85M(128M) 2.5ms
+                [3s][gc] GC(3) Pause Young (Mixed) (G1 Evacuation Pause) 125M->90M(128M) 2.5ms
+                [4s][gc] GC(4) Pause Young (Mixed) (G1 Evacuation Pause) 125M->96777216B(128M) 2.5ms
+                """;
+        var floor = analyze(floorBytes);
+        assertEquals(1, floor.signals().size());
+        assertEquals(16.0, floor.signals().get(0).details().get("delta_mb"));
+        assertTrue(analyze(floorBytes.replace("96777216B", "96777215B")).signals().isEmpty());
+
+        // Cross-unit equivalence: 80M == 81920K == 83886080B and 96M == 98304K == 100663296B == 0.09375G.
+        for (String[] pair : new String[][]{
+                {"83886080B", "100663296B"},
+                {"81920K", "98304K"},
+                {"80M", "0.09375G"},
+                {"83886080B", "0.09375G"}
+        }) {
+            String mixedUnits = HEADER
+                    + "[1s][gc] GC(1) Pause Young (Mixed) (G1 Evacuation Pause) 125M->" + pair[0] + "(128M) 2.5ms\n"
+                    + "[2s][gc] GC(2) Pause Young (Mixed) (G1 Evacuation Pause) 125M->85M(128M) 2.5ms\n"
+                    + "[3s][gc] GC(3) Pause Young (Mixed) (G1 Evacuation Pause) 125M->90M(128M) 2.5ms\n"
+                    + "[4s][gc] GC(4) Pause Young (Mixed) (G1 Evacuation Pause) 125M->" + pair[1] + "(128M) 2.5ms\n";
+            var equiv = analyze(mixedUnits);
+            assertEquals(1, equiv.signals().size(), pair[0] + "->" + pair[1]);
+            assertEquals(16.0, equiv.signals().get(0).details().get("delta_mb"));
+            assertEquals(20.0, equiv.signals().get(0).details().get("delta_pct"));
+        }
+
+        // Verify exact-byte CLI invocation produces valid JSON with the expected signal.
+        byte[] cliBytes = run(log(exactBytes).toString(), 12288);
+        var cliRoot = mapper.readTree(cliBytes);
+        assertEquals(1, cliRoot.path("signals").size());
+        assertEquals(20.0, cliRoot.at("/signals/0/details/delta_pct").asDouble());
+    }
+
     @Test void heapDeltaBeyondSignedLongMegabytesDoesNotWrap() throws Exception {
         String text = samples(MIXED, 1, 5, 10, 12).replace("100M->", "16000000000000P->")
                 .replace("M(128M)", "000000000000P(16000000000000P)");
