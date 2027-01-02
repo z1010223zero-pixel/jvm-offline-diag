@@ -443,3 +443,15 @@ DOT001–025原状态除上述三项限定通过外不变，#1–7维持限定�
 - DOT026 tracker同步；DOT001–027原约定范围均限定VERIFIED，#1–7维持结案，无新增确定P1/P2。作者tracker的单独本地回执不作独立运行证据，真实Coding Agent及Phase2/3整体仍PARTIAL。旧v0.2.0 tag及资产摘要不变，不含后续修复。
 
 仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
+
+
+## 审核记录 040 · 2027-01-02（UTC+8） — Folded-stack ranking and contention ordering
+
+审核对象：main `6f55483280ae157c958a1f68621296cba1709919`（相对039向前4、落后0，6文件）。独立模型 GPT-6.2 Astra Ultra。[CI53231956754](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53231956754) JDK17 job164846870130、JDK21 job164846870834 各506/506，零失败/错误/跳过；新增FoldedStacksAndProfileEdgeTest各3/3、LockAndPoolDeterminismEdgeTest各2/2。JDK17 9输入/12负控，JDK21 13输入（含1派生）/20负控与真实VT carrier控制通过。artifact18438895685/17242B SHA256 2954ba7b64d699a3a329ff21f4e5c14ca8d935d6fd46f3385cbbc5ccca401b4e（元数据、日志，未解包）。
+
+- FoldedStacks:46–66 先脱敏，再按样本数降序、脱敏名、证据首尾行升序排序，实现方向正确。:23–37 只接受正样本且总数用addExact；原负数比较键在此正数域本就不会溢出。FoldedStacksAndProfileEdgeTest:41–56 的近Long.MAX_VALUE正常排序及总量溢出拒绝通过，不证明旧排序器溢出；:59–96 核对PID、模块、总量不符、非单调和空表等合成输入。
+- **DOT-028 P2 OPEN（排序验收盲点，非当前实现泄漏）**：FoldedStacksAndProfileEdgeTest:22–37 只比较frame:samples投影。相同脱敏名且相同计数的两行在交换次序后投影完全相同，无法验证证据行排序契约。建议分别断言两份合成输入中top_self的evidence_id解析出的raw_line_range为[1,1]、[2,2]；top=1时验证保留首行，补top_inclusive控制及故意破坏排序的负控。EvidenceIndex:11–15记录行范围，ProfileReport:Evidence/Frame已有相应字段，可直接核对。当前源码排序已改善，不宣称真实凭据泄漏或当前排序失效。静态核对和已有CI，未独立运行变异测试。
+- LockAnalyzer:383–398 在前10锁截取前按等待人数降序、锁ID次序打破平局；ThreadPoolAnalyzer:97–107,120–128 按已脱敏归一模式分组并按总量与键排序。LockAndPoolDeterminismEdgeTest:22–58 双顺序两个合成线程断言锁和池顺序，:61–96 排除Condition/timed tryLock与重复标识的组合负控。并非整报告、前3等待者证据、跨进程或任意输入排列不变的证明。
+- DOT001–027原范围限定VERIFIED，#1–7维持结案。独立真实Coding Agent及Phase2/3整体仍PARTIAL；旧v0.2.0发布资产摘要不变，不含后续修复。
+
+仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
