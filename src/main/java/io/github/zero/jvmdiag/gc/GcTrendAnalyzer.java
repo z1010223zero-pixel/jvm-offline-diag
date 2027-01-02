@@ -2,6 +2,8 @@ package io.github.zero.jvmdiag.gc;
 
 import io.github.zero.jvmdiag.model.GcReport.*;
 import io.github.zero.jvmdiag.model.ParsedGcLog.*;
+import java.math.BigDecimal;
+import java.math.MathContext;
 import java.util.*;
 
 final class GcTrendAnalyzer {
@@ -11,16 +13,24 @@ final class GcTrendAnalyzer {
 
     boolean eligible(List<Event> samples) {
         return samples.size() >= MIN_GROWTH_SAMPLES && samples.stream().allMatch(e ->
-                e.after() != null && e.capacity() > 0 && e.after() <= e.capacity());
+                e.after() != null && Double.isFinite(e.after()) && e.after() >= 0
+                        && e.capacity() != null && Double.isFinite(e.capacity())
+                        && e.capacity() > 0 && e.after() <= e.capacity());
     }
 
     Optional<Finding> detect(List<Event> samples, Map<String, EvidenceItem> evidence) {
         var type = samples.get(0).type();
         int n = samples.size();
         double first = samples.get(0).after(), last = samples.get(n - 1).after();
-        double delta = last - first;
-        if (first <= 0 || delta < MIN_GROWTH_MB || delta * 100 < first * MIN_GROWTH_PCT)
+        // Compare the reported decimal endpoints before rounding the delta.
+        var baseline = BigDecimal.valueOf(first);
+        var delta = BigDecimal.valueOf(last).subtract(baseline);
+        var scaled = delta.movePointRight(2);
+        if (first <= 0 || delta.compareTo(BigDecimal.valueOf(MIN_GROWTH_MB)) < 0
+                || scaled.compareTo(baseline.multiply(BigDecimal.valueOf(MIN_GROWTH_PCT))) < 0)
             return Optional.empty();
+        double percent = scaled.divide(baseline, MathContext.DECIMAL128).doubleValue();
+        if (!Double.isFinite(percent)) return Optional.empty();
         int rising = 0, nonDecreasing = 0;
         var pins = new TreeSet<Integer>();
         pins.add(0);
@@ -49,8 +59,8 @@ final class GcTrendAnalyzer {
         details.put("sample_count", n);
         details.put("first_heap_after_mb", first);
         details.put("last_heap_after_mb", last);
-        details.put("delta_mb", delta);
-        details.put("delta_pct", delta * 100 / first);
+        details.put("delta_mb", delta.doubleValue());
+        details.put("delta_pct", percent);
         details.put("monotonic_step_ratio", ratio);
         details.put("baseline_series_limited", type == Type.G1_YOUNG_NORMAL);
         details.put("requires_verification", List.of("heap_histogram_or_hprof_dominator_tree",
