@@ -521,3 +521,15 @@ DOT001–025原状态除上述三项限定通过外不变，#1–7维持限定�
 - REVIEW_TRACKER及ROADMAP同步DOT031原范围通过，DOT001–031限定VERIFIED、#1–7维持结案；没有新增确定P1/P2。当前真实Coding Agent及Phase2/3整体独立验收仍PARTIAL，旧v0.2.0发布不变。
 
 仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
+
+
+## 审核记录 047 · 2027-01-02（UTC+8） — External CLI regressions and GC parser boundaries
+
+审核对象：main `e55576e5e8eaefb8b27ff271eb774de1c8861edc`（相对046向前3、落后0，5文件）。独立模型 GPT-6.2 Astra Ultra。[CI53281534779](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53281534779) JDK17 job165005179341、JDK21 job165005179084各605/605，零失败/错误/跳过；GcLogParserAdversarialFuzzTest各6/6。JDK17 9输入/12负控，JDK21 13输入（含1派生）/20负控及真实VT carrier控制通过。artifact18458966876/17248B SHA256 8861d111748e7f2af4dd07951909743f320cbc234e3e6f7509cf02dc6d20a044（元数据、日志，未解包）。
+
+- ci.yml:110–129,157–175,195–209 新增JDK17构建后7个独立shaded java -jar CLI调用：DOT029恰20%及低1B、DOT031坏描述符/低于top/合法隐藏类数组、DOT030非Java叶及合法修饰叶；各JSON schema检查及Python关键语义断言均通过。不是JDK21对应七个外部进程或当前真实Coding Agent、原发布JAR验收。
+- GcLogParser:30–40,357–361,409–413 收窄duration末端和heap后空白、region及Metaspace字段起始/数值边界；GcSeriesAnalyzer:62–65减少从decorator误判marker。GcLogParserAdversarialFuzzTest有限BOM及三种换行、异常detail/marker、24组坏summary、固定seed截断及轮转预算检查；不是随机任意输入或真实采集全覆盖。
+- **DOT032 P2 OPEN — Preserve parsed GC marker type independently of redacted evidence.** GcLogParser:401–406已从原始msg精确判型，但只保留evidence；:161–163显示摘录先脱敏，GcSeriesAnalyzer:62–65再依脱敏后摘录后缀选择事实类型。因此若合法解析的marker上下文触发覆盖行尾的脱敏，显示文本可能丢掉用于分类的后缀，使事实代码改变。建议解析时保留marker枚举，显示证据单独脱敏，增加无秘密合成上下文下redact开关两路事实类型一致性测试。属于静态数据流边界，不是观测到实际误诊或泄漏，亦不认定本次引入。
+- DOT001–031原门槛仍限定VERIFIED，#1–7维持结案；独立真实Coding Agent及Phase2/3整体验收仍PARTIAL。旧v0.2.0 tag及发布资产摘要不变。
+
+仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
