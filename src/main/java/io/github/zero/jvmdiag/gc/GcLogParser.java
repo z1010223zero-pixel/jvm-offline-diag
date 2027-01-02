@@ -126,14 +126,14 @@ public final class GcLogParser {
     }
 
     private record Open(Type type, Time start, EvidenceItem evidence, Map<String, Delta> deltas,
-                        List<EvidenceItem> markers) {}
+                        List<Marker> markers) {}
 
     private static final class State {
         final String id;
         final boolean redact;
         final NumericDecoratorLayout layout;
         final Set<String> collectors = new HashSet<>();
-        final Map<Integer, List<EvidenceItem>> pendingMarkers = new LinkedHashMap<>();
+        final Map<Integer, List<Marker>> pendingMarkers = new LinkedHashMap<>();
         final List<Event> events = new ArrayList<>();
         final List<EvidenceItem> incomplete = new ArrayList<>();
         final List<String> warnings = new ArrayList<>();
@@ -158,9 +158,31 @@ public final class GcLogParser {
             if (warnings.size() < 8) warnings.add(id + " line " + line + " " + reason);
         }
 
+        String redactLine(String raw) {
+            if (!redact) return raw;
+            var d = DECORATOR.matcher(raw);
+            int pos = 0;
+            StringBuilder out = null;
+            while (d.region(pos, raw.length()).lookingAt()) {
+                if (out == null) out = new StringBuilder(raw.length());
+                out.append('[').append(Redactor.redact(d.group(1), true)).append(']');
+                int close = raw.indexOf(']', d.start(1)) + 1;
+                if (close < d.end()) out.append(raw, close, d.end());
+                pos = d.end();
+            }
+            if (out == null) return Redactor.redact(raw, true);
+            out.append(Redactor.redact(raw.substring(pos), true));
+            return out.toString();
+        }
+
         EvidenceItem evidence(Integer gc, Type type, Time t, int from, String raw) {
             return new EvidenceItem("ev-" + id + "-" + line, id, t.raw(), List.of(from, line),
-                    gc, type == null ? null : type.name(), Redactor.redact(raw, redact));
+                    gc, type == null ? null : type.name(), redactLine(raw));
+        }
+
+        EvidenceItem evidenceRedacted(Integer gc, Type type, Time t, int from, String redactedExcerpt) {
+            return new EvidenceItem("ev-" + id + "-" + line, id, t.raw(), List.of(from, line),
+                    gc, type == null ? null : type.name(), redactedExcerpt);
         }
 
         void accept(String raw) {
@@ -380,8 +402,9 @@ public final class GcLogParser {
             }
             if (!cycle && !hasHeap) warn("Missing heap sizes");
             String cause = msg.substring(0, hasHeap ? heap.start() : duration.start()).trim();
-            String excerpt = start == null ? raw : start.evidence().excerpt() + "\n" + raw;
-            List<EvidenceItem> markers = start == null ? List.of() : start.markers();
+            String redactedRaw = redactLine(raw);
+            String excerpt = start == null ? redactedRaw : start.evidence().excerpt() + "\n" + redactedRaw;
+            List<Marker> markers = start == null ? List.of() : start.markers();
             if (!cycle && pendingMarkers.containsKey(gc)) {
                 var earlier = pendingMarkers.remove(gc);
                 earlier.addAll(markers);
@@ -395,15 +418,17 @@ public final class GcLogParser {
                     hasHeap ? exactBytes(heap.group(3)) : null,
                     Redactor.redact(cause, redact),
                     start == null ? Map.of() : start.deltas(), markers,
-                    evidence(gc, type, t, from, excerpt)));
+                    evidenceRedacted(gc, type, t, from, excerpt)));
         }
 
         void detail(int gc, Time t, String msg, String raw) {
             Open open = pauses.get(gc);
-            if (msg.equalsIgnoreCase("To-space exhausted") || msg.equalsIgnoreCase("Evacuation Failure")) {
+            MarkerKind markerKind = msg.equalsIgnoreCase("To-space exhausted") ? MarkerKind.TO_SPACE_EXHAUSTED
+                    : msg.equalsIgnoreCase("Evacuation Failure") ? MarkerKind.EVACUATION_FAILURE : null;
+            if (markerKind != null) {
                 var markers = open == null ? pendingMarkers.computeIfAbsent(gc, ignored -> new ArrayList<>())
                         : open.markers();
-                markers.add(evidence(gc, open == null ? null : open.type(), t, line, raw));
+                markers.add(new Marker(markerKind, evidence(gc, open == null ? null : open.type(), t, line, raw)));
             }
             if (open == null) return;
             var region = REGION.matcher(msg);
@@ -414,7 +439,7 @@ public final class GcLogParser {
         }
 
         ParsedGcLog finish(long bytes, String hash) {
-            pendingMarkers.values().forEach(items -> incomplete.add(items.get(0)));
+            pendingMarkers.values().forEach(items -> incomplete.add(items.get(0).evidence()));
             pauses.values().forEach(o -> incomplete.add(o.evidence()));
             cycles.values().forEach(o -> incomplete.add(o.evidence()));
             String collector = collectors.size() > 1 ? "MIXED" : collectors.stream().findFirst().orElse(null);

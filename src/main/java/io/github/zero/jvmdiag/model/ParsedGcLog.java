@@ -27,16 +27,22 @@ public record ParsedGcLog(InputFileMeta input, List<Event> events, List<Evidence
         public boolean stw() { return this != G1_CONCURRENT_MARK_CYCLE; }
     }
 
+    public enum MarkerKind {
+        TO_SPACE_EXHAUSTED, EVACUATION_FAILURE
+    }
+
+    public record Marker(MarkerKind kind, EvidenceItem evidence) {}
+
     public record Delta(double before, double after) {}
 
     public record Event(Type type, Time start, Time end, double duration, BigDecimal durationExact,
                         Double before, Double after, Double capacity,
                         BigDecimal beforeBytesExact, BigDecimal afterBytesExact, BigDecimal capacityBytesExact,
-                        String cause, Map<String, Delta> deltas, List<EvidenceItem> markers, EvidenceItem evidence) {
+                        String cause, Map<String, Delta> deltas, List<Marker> markers, EvidenceItem evidence) {
         private static final BigDecimal BYTES_PER_MIB = BigDecimal.valueOf(1024L * 1024L);
 
         public Event(Type type, Time start, Time end, double duration, Double before, Double after,
-                     Double capacity, String cause, Map<String, Delta> deltas, List<EvidenceItem> markers,
+                     Double capacity, String cause, Map<String, Delta> deltas, List<Marker> markers,
                      EvidenceItem evidence) {
             this(type, start, end, duration, BigDecimal.valueOf(duration), before, after, capacity,
                     toBytes(before), toBytes(after), toBytes(capacity),

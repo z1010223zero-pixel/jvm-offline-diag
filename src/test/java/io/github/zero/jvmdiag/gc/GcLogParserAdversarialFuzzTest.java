@@ -71,6 +71,35 @@ class GcLogParserAdversarialFuzzTest extends GcTestSupport {
                 r.confirmedFacts().stream().map(GcReport.Finding::code).toList());
     }
 
+    @Test void markerFactCodeIsPreservedWhenRedactionCoversTrailingLine() throws Exception {
+        // DOT-032 regression: synthetic, secret-free truncated PEM marker in a decorator causes
+        // Redactor to redact through end-of-line; parsed MarkerKind must stay independent of display redaction.
+        var inPause = log(HEADER + START
+                + "[1s][-----BEGIN PRIVATE KEY-----][gc] GC(7) To-space exhausted\n"
+                + "[1s][-----BEGIN PRIVATE KEY-----][gc] GC(7) Evacuation Failure\n"
+                + END);
+        var pending = log(HEADER
+                + "[1s][-----BEGIN PRIVATE KEY-----][gc] GC(8) To-space exhausted\n"
+                + "[1.002s][info][gc] GC(8) Pause Young (Normal) 50M->10M(128M) 2ms\n");
+        var analyzer = new GcAnalyzer(mapper);
+        var validator = new GcSemanticValidator(mapper);
+        for (var entry : List.of(
+                java.util.Map.entry(inPause, List.of("JVM_REPORTED_TO_SPACE_EXHAUSTED", "JVM_REPORTED_EVACUATION_FAILURE")),
+                java.util.Map.entry(pending, List.of("JVM_REPORTED_TO_SPACE_EXHAUSTED")))) {
+            var redacted = analyzer.analyze(List.of(entry.getKey()), new GcAnalyzer.Options(true, 12288, 30, 1_000_000, 5000));
+            var unredacted = analyzer.analyze(List.of(entry.getKey()), new GcAnalyzer.Options(false, 12288, 30, 1_000_000, 5000));
+            assertEquals(entry.getValue(), redacted.confirmedFacts().stream().map(GcReport.Finding::code).toList());
+            assertEquals(entry.getValue(), unredacted.confirmedFacts().stream().map(GcReport.Finding::code).toList());
+            assertEquals(List.of(), validator.validate(redacted, 12288));
+            assertEquals(List.of(), validator.validate(unredacted, 12288));
+            for (var fact : redacted.confirmedFacts()) {
+                String excerpt = redacted.evidence().get(fact.evidenceIds().get(0)).excerpt();
+                assertTrue(excerpt.contains("[REDACTED_SECRET]"), excerpt);
+                assertFalse(excerpt.contains("-----BEGIN PRIVATE KEY-----"), excerpt);
+            }
+        }
+    }
+
     @Test void brokenSummaryCannotBorrowAnotherDuration() throws Exception {
         for (String bad : List.of("-1", "NaN", "Infinity", "1e999", "1.2.3", "9".repeat(400))) {
             for (String line : List.of(END.replace("10M", bad + "M"), END.replace("2ms\n", bad + "ms\n"),

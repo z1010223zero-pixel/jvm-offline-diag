@@ -60,9 +60,9 @@ final class GcSeriesAnalyzer {
                 if (event.type() == Type.G1_FULL)
                     fact("JVM_REPORTED_FULL_GC", "HotSpot reported a Full GC", event.evidence());
                 for (var marker : event.markers()) {
-                    if (marker.excerpt().stripTrailing().toLowerCase(Locale.ROOT).endsWith("to-space exhausted"))
-                        fact("JVM_REPORTED_TO_SPACE_EXHAUSTED", "HotSpot reported To-space exhausted", marker);
-                    else fact("JVM_REPORTED_EVACUATION_FAILURE", "HotSpot reported Evacuation Failure", marker);
+                    if (marker.kind() == MarkerKind.TO_SPACE_EXHAUSTED)
+                        fact("JVM_REPORTED_TO_SPACE_EXHAUSTED", "HotSpot reported To-space exhausted", marker.evidence());
+                    else fact("JVM_REPORTED_EVACUATION_FAILURE", "HotSpot reported Evacuation Failure", marker.evidence());
                 }
             }
             if (window.ratio() != null) analyzeGrowth(groups, refusals);
