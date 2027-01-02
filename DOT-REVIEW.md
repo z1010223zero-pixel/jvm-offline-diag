@@ -546,3 +546,16 @@ DOT001–025原状态除上述三项限定通过外不变，#1–7维持限定�
 - DOT001–032既定已验范围继续有效，#2–7 CLOSED；#1新GC边界重开。真实Coding Agent和独立Phase2/3整体仍PARTIAL。
 
 仅维护审计文档及已授权旧Issue，未执行项目、触发CI、改main/release。
+
+
+## 审核记录 049 · 2027-01-02（UTC+8） — GC output boundary and grouping, lock and pool hardening
+
+审核对象：main `8c59957afb234f1a4bd5370036bcf7f2f72eb33a`（相对048向前4、落后0，10文件）。独立模型 GPT-6.2 Astra Ultra。[CI53293600456](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53293600456) JDK17/job165043341621、JDK21/job165043341324 各627/627，零失败/错误/跳过；CrossDomainComparabilityAndValidatorFuzzTest 14/14、GcLogParserAdversarialFuzzTest 7/7、LockPoolAndEvidenceIndexFuzzTest 7/7。JDK21 evidence artifact18463777489/17247B SHA256 2bc03d9702a1307a9ece6a39ad0a3fd647d82342d71bc055f8931760a3a2fc9e（元数据未独立解包）。原v0.2.0发布tag和资产不变。
+
+- **DOT033 P1 OPEN（部分复验通过，#1保持OPEN）**：回归中的整段证据脱敏边界和类型输出已有修复。GcLogParserAdversarialFuzzTest:74–132 对三组合成完整/待关联/不完整报告，共五个标记关闭脱敏正向到达、开启后缺失，完整事实码和范围一致。CI.yml:131–176 实际JDK17 shaded CLI六次，四个标记完整正向到达、完整/紧凑负向缺失、三事实码与锚点、schema和900B上限；两个紧凑报告均435B，不能以裁剪后缺失证明字段级脱敏完整。新核查发现完整报告派生显示字段安全边界仍不一致，需要统一保护范围、独立事件与配对事件合成对照、同预算字段正向可见性。已在[原Issue评论](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/1#issuecomment-8306516616)补充证据及验收，不重复重开。未观察实际数据泄露，敏感构造不公开。
+- **DOT034 P2 VERIFIED（原范围）**：GcSemanticValidator:105–115 在可分析统一G1/零不完整且完整事件非零时要求分组计数一致，CrossDomainComparabilityAndValidatorFuzzTest:159–162 在原正例清空全部series的负控会拒绝；既有不可比/受限等合法报告测试继续通过，不是全部报告语义证明。
+- **DOT035 P2 OPEN**：当显示证据被安全遮蔽时，事实类别仍须有可独立检查的归属。GcSemanticValidator:183–197 目前两类不同marker的受限证据校验共享通用占位符条件，不能充分区分同一GC标识的相邻不同类别证据；建议在保留安全遮蔽的前提下提供类型化机器可验证证据，增加不同类别及互换证据引用的反向验证。解析器仍按类型生成事实，本轮未观察真实CLI错报。
+- 新LockPoolAndEvidenceIndexFuzzTest七项：3/4线程monitor/ownable合成闭环与缺边，对重复监视器及冲突目标计数，512线程两类分组各256，有限范围边界；EvidenceIndex:13–14防止起始行小于1/结束早于起始，等价范围合并，不证明任意输入来源真实性。
+- DOT001–032原范围及DOT034 VERIFIED，#2–7 CLOSED，#1完整GC派生边界待修；真实Coding Agent和独立Phase2/3整体仍PARTIAL。
+
+仅维护审计文档及已授权旧Issue，未执行项目、触发CI、改main/release。
