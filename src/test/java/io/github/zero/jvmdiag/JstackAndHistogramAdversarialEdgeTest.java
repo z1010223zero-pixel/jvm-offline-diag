@@ -131,12 +131,20 @@ class JstackAndHistogramAdversarialEdgeTest {
     @ValueSource(strings = {"1: 1 1 A\n1: 1 1 A", "2: 1 1 A\n1: 1 1 B", "1: 1 1 A\n2: 1 2 B",
             "1: 9223372036854775807 2 A\n2: 1 1 B", "1: 1 9223372036854775807 A\n2: 1 1 B",
             "1: 9223372036854775808 1 A", "1: 1 1 [V", "1: 1 1 [[", "1: 1 1 [L;",
-            "1: 1 1 [Lbroken", "1: 1 1 [Iextra", "1: 1 1 [[Lpkg.Foo;;",
-            "1: 1 8 [Lpkg..Widget;", "1: 1 8 [L.pkg.Widget;", "1: 1 8 [Lpkg.Widget.;",
-            "1: 1 8 [Lpkg//Widget;", "1: 1 8 [L/pkg/Widget;", "1: 1 8 [Lpkg/Widget/;",
-            "1: 1 8 [Lpkg./Widget;", "1: 1 8 [Lpkg/.Widget;", "1: 1 8 [L.;", "1: 1 8 [L/;"})
+            "1: 1 1 [Lbroken", "1: 1 1 [Iextra", "1: 1 1 [[Lpkg.Foo;;"})
     void invalidRowsDiscardPartialResults(String rows) throws Exception {
         var json = histogram(rows + "\nTotal 2 2");
+        assertTrue(json.required("refusals").findValuesAsText("code").contains("INVALID_INPUT"));
+        assertTrue(json.required("summary").isNull());
+        assertTrue(json.required("evidence").isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[Lpkg..Widget;", "[L.pkg.Widget;", "[Lpkg.Widget.;",
+            "[Lpkg//Widget;", "[L/pkg/Widget;", "[Lpkg/Widget/;",
+            "[Lpkg./Widget;", "[Lpkg/.Widget;", "[L.;", "[L/;"})
+    void emptySegmentArrayDescriptorsWithBalancedTotalsFailAsInvalidInput(String descriptor) throws Exception {
+        var json = histogram("1: 1 8 " + descriptor + "\nTotal 1 8");
         assertTrue(json.required("refusals").findValuesAsText("code").contains("INVALID_INPUT"));
         assertTrue(json.required("summary").isNull());
         assertTrue(json.required("evidence").isEmpty());
