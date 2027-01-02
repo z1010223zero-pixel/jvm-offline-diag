@@ -559,3 +559,14 @@ DOT001–025原状态除上述三项限定通过外不变，#1–7维持限定�
 - DOT001–032原范围及DOT034 VERIFIED，#2–7 CLOSED，#1完整GC派生边界待修；真实Coding Agent和独立Phase2/3整体仍PARTIAL。
 
 仅维护审计文档及已授权旧Issue，未执行项目、触发CI、改main/release。
+
+
+## 审核记录 050 · 2027-01-02（UTC+8） — GC derived-field redaction and typed evidence
+
+审核对象：main `d6160b845e0dd69165cdf8fd2a16087b5f708454`（相对049向前2、落后0，5文件）。独立模型 GPT-6.2 Astra Ultra。[CI53296978097](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53296978097) JDK17/job165053929160、JDK21/job165053929402 各627/627，零失败/错误/跳过；GcLogParserAdversarialFuzzTest 7/7。JDK21 evidence artifact18466100052/17244B SHA256 2deb15166272c4343e4f2d1f609f5c69726c0baf7cc34b198f4d575402ba5076（元数据未独立解包）。
+
+- **DOT033 P1 VERIFIED（原范围）**：GcLogParser:165–191,410–428 由已脱敏完整证据派生显示内容，不确定安全时采用保守占位。GcLogParserAdversarialFuzzTest:74–138 七个无真实秘密的合成标记，完整/待关联/不完整报告、关闭脱敏正向可见、开启后缺失及事实码/原始行范围一致；:139–154 同预算中间报告有五个标记到达对照，带裁剪的报告仍可验证。CI.yml:131–189 实际JDK17 shaded CLI八次，完整5529/4957B、中间5347/4957B（同一5509B预算）、不完整2414/2344B、紧凑435B；五个完整样本标记同预算正向/负向、一个不完整标记、四项事实码/排布/类型、schema及900B均通过。紧凑缺失不单独作为脱敏证明；该组验证非普遍零泄漏保证。[#1复验评论](https://github.com/z1010223zero-pixel/jvm-offline-diag/issues/1#issuecomment-8307595716)已回读并关闭原单。
+- **DOT035 P2 VERIFIED（原范围）**：GcLogParser:431–438保留类型化marker证据，GcSemanticValidator:173–198核对事实、GC标识、证据类型与可见文本/安全占位的一致性。GcLogParserAdversarialFuzzTest:156–174 对同一GC标识相邻两个不同marker的已脱敏证据互换引用，两个类型错误均被拒绝；外部CLI验证四项类型与原始范围。该约束不证明任意报告未被篡改或真实来源。
+- 本轮无新增P1/P2；DOT001–035在各自有限范围VERIFIED，#1–7 CLOSED。真实Coding Agent及独立Phase2/3整体仍PARTIAL；修复在main，既有v0.2.0发布tag与资产不变，不能视为已经发布修复。
+
+仅维护审计文档及授权旧Issue，未执行项目、触发CI、修改main/release。
