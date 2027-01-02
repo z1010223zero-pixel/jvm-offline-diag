@@ -189,7 +189,8 @@ public final class GcLogParser {
                         upText = v;
                     }
                 } else if (SECONDS.matcher(v).matches()) {
-                    up = Double.parseDouble(v.substring(0, v.length() - 1)) * 1000;
+                    // Scale before rounding so 1.001s is exactly 1001ms at adjacent pause boundaries.
+                    up = Double.parseDouble(v.substring(0, v.length() - 1) + "e3");
                     upText = v;
                 } else if (NUMERIC_DECORATOR.matcher(v).matches()) {
                     if (numericTokens == null) numericTokens = new ArrayList<>(2);
