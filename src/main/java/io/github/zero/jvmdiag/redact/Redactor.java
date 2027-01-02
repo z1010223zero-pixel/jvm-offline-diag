@@ -47,7 +47,9 @@ public final class Redactor {
 
     private static final Pattern URL_PATTERN = Pattern.compile(
             "(?i)\\b(?:https?|file|jdbc(?::|%3a)[a-z0-9:]+|redis|rediss|amqp|amqps|mongodb(?:(?:\\+|%2b)srv)?|mysql|postgresql|postgres|ftp|sftp|ssh|ws|wss)"
-                    + "(?::|%3a)(?://|%2f%2f)[^\\s\"'<>\\]\\)\\};,]+");
+                    + "(?::|%3a)(?://|%2f%2f)"
+                    // Consume bracketed IPv6 hosts without terminating before the URL's query.
+                    + "(?:\\[[a-f0-9:.]+\\]|[^\\s\"'<>\\]\\)\\};,])++");
 
     private static final Pattern FILE_URI_PATH = Pattern.compile(
             "(?i)\\b(?:jar:)?file:(?:/|%2f)[^\\s\"'<>\\]\\)\\};,]+");
@@ -165,7 +167,7 @@ public final class Redactor {
 
     // Unquoted compound secret/credential/signature key-value pairs (supporting placeholder, escaped-quoted, quoted, or unquoted values)
     private static final Pattern SECRET_KV = Pattern.compile(
-            "(?i)\\b([A-Za-z0-9_.-]*" + SECRET_KEY_KEYWORDS + "[A-Za-z0-9_.-]*)\\s*([=:])\\s*"
+            "(?i)\\b((?<=[?&])bearer|[A-Za-z0-9_.-]*" + SECRET_KEY_KEYWORDS + "[A-Za-z0-9_.-]*)\\s*([=:])\\s*"
                     + "(?:(?:Bearer|Basic|Digest|OAuth|ApiKey|Api-Key|Token|AWS4-HMAC-SHA256)\\s+)?"
                     + "(?:" + REDACTED_PLACEHOLDER + "|\\\\\"(?:\\\\\\\\\\\\\"|\\\\\\\\\\\\\\\\|\\\\\\\\[^\"\\r\\n]|[^\"\\\\\\r\\n])*\\\\\"|\"(?:\\\\.|[^\"\\\\\\r\\n])*\"|'(?:\\\\.|[^'\\\\\\r\\n])*'|[^\\s,;\"'\\\\\\]\\)&\\}]+)");
 

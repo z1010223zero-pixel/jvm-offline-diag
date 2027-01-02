@@ -82,6 +82,7 @@ public final class Main {
         }
 
         boolean redact = true;
+        boolean redactionSpecified = false;
         int maxBytes = BudgetPruner.DEFAULT_MAX_BYTES;
         int maxWindowMinutes = ComparabilityChecker.DEFAULT_MAX_WINDOW_MINUTES;
         long maxFileBytes = JstackParser.DEFAULT_MAX_FILE_BYTES;
@@ -97,8 +98,14 @@ public final class Main {
                         out.println(usage);
                         return 0;
                     }
-                    case "--no-redact" -> redact = false;
-                    case "--redact" -> redact = true;
+                    case "--no-redact", "--redact" -> {
+                        boolean requested = arg.equals("--redact");
+                        if (redactionSpecified && redact != requested) {
+                            throw new IllegalArgumentException("Conflicting redaction options");
+                        }
+                        redact = requested;
+                        redactionSpecified = true;
+                    }
                     case "--max-bytes" -> maxBytes = parsePositiveInt(arg, requireValue(args, ++i, arg));
                     case "--jstack", "--gc", "--flame", "--histo" -> {
                         if (!bundle || i + 1 == args.length || args[i + 1].startsWith("-"))
