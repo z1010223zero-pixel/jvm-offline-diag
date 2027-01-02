@@ -6,6 +6,7 @@ import io.github.zero.jvmdiag.model.ParsedDump;
 import io.github.zero.jvmdiag.model.ParsedDump.ParsedThread;
 
 import java.time.Duration;
+import java.util.Locale;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -310,6 +311,20 @@ public final class ComparabilityChecker {
         }
     }
 
+    // HotSpot prints hexadecimal IDs with varying padding, and nids can also be decimal.
+    private static String canonicalId(String id) {
+        boolean hex = id.startsWith("0x");
+        int start = hex ? 2 : 0;
+        while (start + 1 < id.length() && id.charAt(start) == '0') start++;
+        String digits = id.substring(start);
+        if (hex) return digits.toLowerCase(Locale.ROOT);
+        try {
+            return Long.toHexString(Long.parseUnsignedLong(digits));
+        } catch (NumberFormatException invalid) {
+            return "decimal:" + digits;
+        }
+    }
+
     private static ResidentIdentity extractResidentTidNidPairs(ParsedDump dump) {
         Map<String, String> map = new HashMap<>();
         Set<String> seenTids = new HashSet<>();
@@ -323,10 +338,12 @@ public final class ComparabilityChecker {
                     missingId = true;
                     continue;
                 }
-                if (!seenTids.add(t.tid()) || !seenNids.add(t.nid())) {
+                String tid = canonicalId(t.tid());
+                String nid = canonicalId(t.nid());
+                if (!seenTids.add(tid) || !seenNids.add(nid)) {
                     duplicateTidOrNid = true;
                 }
-                if (map.put(t.name(), t.tid() + "|" + t.nid()) != null) {
+                if (map.put(t.name(), tid + "|" + nid) != null) {
                     duplicateName = true;
                 }
             }
