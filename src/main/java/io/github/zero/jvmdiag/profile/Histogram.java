@@ -9,7 +9,7 @@ final class Histogram {
     private static final Pattern HEADER = Pattern.compile("num\\s+#instances\\s+#bytes\\s+class name(?:\\s+\\(module\\))?");
     private static final Pattern ROW = Pattern.compile("(\\d+):\\s+(\\d+)\\s+(\\d+)\\s+(\\S+)(?:\\s+\\([^)]*\\))?");
     private static final Pattern TOTAL = Pattern.compile("Total\\s+(\\d+)\\s+(\\d+)");
-    private static final Pattern ARRAY = Pattern.compile("\\[{1,255}(?:[BCDFIJSZ]|L[^\\[;]+;)");
+    private static final Pattern ARRAY = Pattern.compile("\\[{1,255}(?:[BCDFIJSZ]|L[^\\[;./]++(?:[./][^\\[;./]++)*+;)");
     private static final Pattern BRACKETED_ENDPOINT = Pattern.compile("\\[[0-9a-fA-F.]*:[0-9a-fA-F.:]+\\](?::\\d+)?");
     private final List<Row> rows = new ArrayList<>();
     private long instances, bytes, previousBytes = Long.MAX_VALUE;

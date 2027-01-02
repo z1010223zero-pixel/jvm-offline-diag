@@ -107,19 +107,34 @@ class JstackAndHistogramAdversarialEdgeTest {
         return report("histo", Files.writeString(dir.resolve("histo"), HISTO + rows).toString());
     }
 
-    @Test void invalidDescriptorBeyondRankingStillInvalidatesTable() throws Exception {
-        Path file = Files.writeString(dir.resolve("histo"), HISTO + "1: 1 8 [I\n2: 1 8 [[V\nTotal 2 16");
+    @ParameterizedTest
+    @ValueSource(strings = {"1: 1 8 [I\n2: 1 8 [[V\nTotal 2 16",
+            "1: 1 8 [Lpkg.Widget;\n2: 1 8 [Lpkg..Widget;\nTotal 2 16"})
+    void invalidDescriptorBeyondRankingStillInvalidatesTable(String table) throws Exception {
+        Path file = Files.writeString(dir.resolve("histo"), HISTO + table);
         var json = report("histo", file.toString(), "--top", "1");
         assertTrue(json.required("refusals").findValuesAsText("code").contains("INVALID_INPUT"));
         assertTrue(json.required("summary").isNull());
         assertTrue(json.required("evidence").isEmpty());
     }
 
+    @Test void validReferenceArrayDescriptorsIncludingHiddenClassesAndSlashFormsPass() throws Exception {
+        String hiddenArr = "[[Lpkg.Work$$Lambda$13/0x0000000800ab1234;";
+        var summary = histogram("1: 4 64 [Lpkg.Widget;\n2: 3 48 [Lpkg/Widget;\n3: 2 32 " + hiddenArr
+                + "\n4: 1 16 [LWidget;\nTotal 10 160").required("summary");
+        assertTrue(summary.required("totals_reconciled").asBoolean());
+        assertEquals(List.of("[Lpkg.Widget;", "[Lpkg/Widget;", hiddenArr, "[LWidget;"),
+                summary.findValuesAsText("class_name"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"1: 1 1 A\n1: 1 1 A", "2: 1 1 A\n1: 1 1 B", "1: 1 1 A\n2: 1 2 B",
             "1: 9223372036854775807 2 A\n2: 1 1 B", "1: 1 9223372036854775807 A\n2: 1 1 B",
             "1: 9223372036854775808 1 A", "1: 1 1 [V", "1: 1 1 [[", "1: 1 1 [L;",
-            "1: 1 1 [Lbroken", "1: 1 1 [Iextra", "1: 1 1 [[Lpkg.Foo;;"})
+            "1: 1 1 [Lbroken", "1: 1 1 [Iextra", "1: 1 1 [[Lpkg.Foo;;",
+            "1: 1 8 [Lpkg..Widget;", "1: 1 8 [L.pkg.Widget;", "1: 1 8 [Lpkg.Widget.;",
+            "1: 1 8 [Lpkg//Widget;", "1: 1 8 [L/pkg/Widget;", "1: 1 8 [Lpkg/Widget/;",
+            "1: 1 8 [Lpkg./Widget;", "1: 1 8 [Lpkg/.Widget;", "1: 1 8 [L.;", "1: 1 8 [L/;"})
     void invalidRowsDiscardPartialResults(String rows) throws Exception {
         var json = histogram(rows + "\nTotal 2 2");
         assertTrue(json.required("refusals").findValuesAsText("code").contains("INVALID_INPUT"));
