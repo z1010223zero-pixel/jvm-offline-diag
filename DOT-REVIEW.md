@@ -455,3 +455,13 @@ DOT001–025原状态除上述三项限定通过外不变，#1–7维持限定�
 - DOT001–027原范围限定VERIFIED，#1–7维持结案。独立真实Coding Agent及Phase2/3整体仍PARTIAL；旧v0.2.0发布资产摘要不变，不含后续修复。
 
 仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
+
+
+## 审核记录 041 · 2027-01-02（UTC+8） — Folded-stack evidence-order regression
+
+审核对象：main `6c65d7575371627a4b720400542e06b7eb96cfaf`（相对040向前2、落后0，2文件，测试及tracker，生产/CI未变）。独立模型 GPT-6.2 Astra Ultra。[CI53234559563](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53234559563) JDK17 job164855325013、JDK21 job164855324664各507/507，零失败/错误/跳过；FoldedStacksAndProfileEdgeTest各4/4。JDK17 9输入/12负控，JDK21 13输入（含1派生）/20负控及真实VT carrier控制通过。artifact18440235377/17260B SHA256 a058bf116d1895e1efa382ec0067047e0608c50ad8e58c3d918a00822143825b（元数据、日志，未解包）。
+
+- **DOT-028 P2 VERIFIED（原排序测试缺口）**：FoldedStacksAndProfileEdgeTest:21–33 实际解引用每帧evidence_id并检查存在；:41–83 两种合成输入次序分别断言top_self原始行范围[1,1]、[2,2]，top_inclusive为[1,2]、[1,1]、[2,2]，top=1保留首行且top=2 inclusive保留根及首行；:87–104 同首行/同权重/同脱敏名、原始字典序相反时按末行[1,2]先于[1,3]。按原旧排序源码推演，反序控制会失败；两个assertThrows显式对调实际输出验证断言灵敏度，非替换生产排序器并独立构建的变异测试。补齐040的限定验收，不证明任意输入/实际秘密零泄漏或所有CLI路径；作者另次本地CLI回执不是独立执行。
+- DOT027 tracker同步为限定VERIFIED；DOT001–028原范围均限定VERIFIED，#1–7维持结案。未发现本轮新增确定P1/P2。真实Coding Agent及Phase2/3整体独立验收仍PARTIAL，旧v0.2.0发布资产摘要不变。
+
+仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
