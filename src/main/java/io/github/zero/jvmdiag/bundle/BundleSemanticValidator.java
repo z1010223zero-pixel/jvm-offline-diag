@@ -11,22 +11,37 @@ public final class BundleSemanticValidator {
         if (!ok) throw new IllegalStateException("Invalid bundle report");
     }
 
+    private static boolean exactInt(JsonNode value, int expected) {
+        return value.isIntegralNumber() && value.canConvertToInt() && value.intValue() == expected;
+    }
+
     public static void validate(ObjectMapper mapper, JsonNode root, int cap) throws IOException {
         int bytes = BundleBudgetPruner.length(mapper, root);
         require(bytes <= cap && root.path("confirmed_facts").isArray() && root.get("confirmed_facts").isEmpty()
                 && root.path("leak_confirmed").isBoolean() && !root.get("leak_confirmed").asBoolean());
+        require(root.path("budget_exceeded").isBoolean() && root.path("redacted").isBoolean()
+                && root.path("reports").isArray() && root.path("signals").isArray()
+                && root.path("refusals").isArray());
         var codes = new HashSet<String>();
         for (var refusal : root.path("refusals")) {
-            require(refusal.path("evidence_ids").isEmpty() && codes.add(refusal.path("code").asText()));
+            String code = refusal.path("code").asText();
+            require(Set.of("CROSS_ARTIFACT_INCOMPARABLE", "BUDGET_EXCEEDED", "INSUFFICIENT_EVIDENCE").contains(code)
+                    && refusal.path("evidence_ids").isArray() && refusal.get("evidence_ids").isEmpty() && codes.add(code));
         }
         String status = root.at("/comparability/status").asText();
         boolean blocked = status.equals("INCOMPARABLE");
+        boolean linkable = status.equals("COMPARABLE") || status.equals("UNVERIFIED");
+        require(blocked || linkable || status.equals("SINGLE_TYPE"));
+        require(linkable || !codes.contains("INSUFFICIENT_EVIDENCE"));
         boolean compact = root.path("budget_exceeded").asBoolean();
         require(blocked == codes.contains("CROSS_ARTIFACT_INCOMPARABLE"));
         require(compact == codes.contains("BUDGET_EXCEEDED") && compact == root.path("reports").isEmpty());
         if (compact) {
-            require(root.path("signals").isEmpty() && root.at("/truncation_summary/max_bytes").asInt() == cap
-                    && root.at("/truncation_summary/actual_bytes").asInt() == bytes);
+            var summary = root.path("truncation_summary");
+            require(root.get("signals").isEmpty()
+                    && exactInt(summary.path("max_bytes"), cap)
+                    && exactInt(summary.path("actual_bytes"), bytes)
+                    && summary.path("pruned_sections").equals(mapper.createArrayNode().add("reports").add("signals")));
             return;
         }
         require(root.path("truncation_summary").isNull());
@@ -71,7 +86,6 @@ public final class BundleSemanticValidator {
             if (BundleAnalyzer.observation(report) != null) eligible.add(kind);
         }
         require(status.equals("SINGLE_TYPE") == (kinds.size() == 1));
-        boolean linkable = status.equals("COMPARABLE") || status.equals("UNVERIFIED");
         require(codes.contains("INSUFFICIENT_EVIDENCE") == (linkable && eligible.size() < 2));
         require(root.path("signals").size() == (linkable && !codes.contains("INSUFFICIENT_EVIDENCE") ? 1 : 0));
         for (var signal : root.path("signals")) {
@@ -81,12 +95,13 @@ public final class BundleSemanticValidator {
             boolean matched = BundleAnalyzer.matchClass(root.get("reports"), pair);
             require(signal.path("basis").asText().equals(matched ? "SHARED_PROFILE_CLASS" : "ARTIFACT_SET"));
             var linked = new HashSet<String>();
+            require(signal.path("evidence_ids").isArray());
             for (var id : signal.path("evidence_ids")) {
                 String eid = id.asText();
                 String owner = owners.get(eid);
                 JsonNode ownerReport = ownerReports.get(eid);
                 require(owner != null && ownerReport != null && linked.add(owner));
-                require(isValidObservationAnchor(ownerReport, owner, eid));
+                require(BundleAnalyzer.observation(ownerReport) != null && isValidObservationAnchor(ownerReport, owner, eid));
                 if (pair.containsKey(owner)) require(pair.get(owner).equals(eid));
             }
             require(linked.size() >= 2 && linked.equals(eligible));

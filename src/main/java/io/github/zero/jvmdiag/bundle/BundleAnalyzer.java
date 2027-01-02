@@ -135,7 +135,7 @@ public final class BundleAnalyzer {
             for (var frame : report.at("/summary/top_self")) {
                 String name = frame.get("frame").asText().replace('/', '.');
                 int method = name.lastIndexOf('.');
-                if (method < 1) continue;
+                if (method < 1 || method == name.length() - 1) continue;
                 String row = classes.get(name.substring(0, method));
                 if (row != null) {
                     ids.put("flame", frame.get("evidence_id").asText());
