@@ -60,7 +60,7 @@ final class GcSeriesAnalyzer {
                 if (event.type() == Type.G1_FULL)
                     fact("JVM_REPORTED_FULL_GC", "HotSpot reported a Full GC", event.evidence());
                 for (var marker : event.markers()) {
-                    if (marker.excerpt().toLowerCase(Locale.ROOT).contains("to-space exhausted"))
+                    if (marker.excerpt().stripTrailing().toLowerCase(Locale.ROOT).endsWith("to-space exhausted"))
                         fact("JVM_REPORTED_TO_SPACE_EXHAUSTED", "HotSpot reported To-space exhausted", marker);
                     else fact("JVM_REPORTED_EVACUATION_FAILURE", "HotSpot reported Evacuation Failure", marker);
                 }

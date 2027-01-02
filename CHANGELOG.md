@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- GC parsing rejects stray durations after heap summaries and ignores malformed region counts and Metaspace sizes. Marker classification ignores decorator text.
 - Jstack ignores incomplete stack frames when comparing threads and reports the affected line. Histograms reject malformed JVM array descriptors before ranking.
 - Bundle correlation rejects empty method suffixes when matching profile classes. Bundle validation rejects links to refused reports and malformed compact refusals even when the byte count matches.
 - GC growth checks now compare decimal heap endpoints so an increase from 80.2 MB to 96.24 MB meets the inclusive 20% threshold.
