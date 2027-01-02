@@ -27,11 +27,15 @@ public final class GcLogParser {
     private static final Pattern NEGATIVE_UPTIME = Pattern.compile("-" + NUMBER + "m?s");
     private static final Set<String> LEVELS = Set.of("info", "debug", "trace", "warning", "error");
     private static final Pattern NUMERIC_DECORATOR = Pattern.compile("\\d{1,10}");
-    private static final String SIZE = "(" + NUMBER + "[BKMGTP])";
+    private static final String SIZE_TOKEN = NUMBER + "[BKMGTP]";
+    private static final String SIZE = "(" + SIZE_TOKEN + ")";
     private static final Pattern HEAP = Pattern.compile("(?<!\\S)" + SIZE + "->" + SIZE + "\\(" + SIZE + "\\)");
-    private static final Pattern MS = Pattern.compile("(?<!\\S)(" + NUMBER + ")ms(?=\\s|$)");
-    private static final Pattern REGION = Pattern.compile("(Eden|Survivor|Old|Humongous) regions: (\\d+)->(\\d+)");
-    private static final Pattern META = Pattern.compile("Metaspace: " + SIZE + "(?:\\([^)]*\\))?->" + SIZE);
+    private static final Pattern MS = Pattern.compile("(?<!\\s)\\s+(" + NUMBER + ")ms$");
+    private static final Pattern REGION = Pattern.compile(
+            "(Eden|Survivor|Old|Humongous) regions: (\\d{1,10})->(\\d{1,10})(?:\\(\\d{1,10}\\))?(?=\\s|$)");
+    private static final String META_CAPACITY = "(?:\\(" + SIZE_TOKEN + "\\))?";
+    private static final Pattern META = Pattern.compile(
+            "Metaspace: " + SIZE + META_CAPACITY + "->" + SIZE + META_CAPACITY + "(?=\\s|$)");
     private static final Pattern LEGACY = Pattern.compile("\\[(?:Full )?GC(?:\\s|\\()");
 
     public enum NumericDecoratorLayout {
@@ -353,8 +357,8 @@ public final class GcLogParser {
             var duration = MS.matcher(msg);
             var heap = HEAP.matcher(msg);
             boolean hasHeap = heap.find();
-            // A duration inside the cause cannot close a partial heap summary.
-            if (!duration.find(hasHeap ? heap.end() : 0)) {
+            // Only the final duration can close a summary, directly after the heap if present.
+            if (!(hasHeap ? duration.region(heap.end(), msg.length()).matches() : duration.find())) {
                 Open previous = open.put(gc, new Open(type, t, evidence(gc, type, t, line, raw),
                         new LinkedHashMap<>(), new ArrayList<>()));
                 if (previous != null) {
@@ -404,9 +408,9 @@ public final class GcLogParser {
             if (open == null) return;
             var region = REGION.matcher(msg);
             var meta = META.matcher(msg);
-            if (region.find()) open.deltas().put(region.group(1),
+            if (region.lookingAt()) open.deltas().put(region.group(1),
                     new Delta(Double.parseDouble(region.group(2)), Double.parseDouble(region.group(3))));
-            if (meta.find()) open.deltas().put("Metaspace", new Delta(mb(meta.group(1)), mb(meta.group(2))));
+            if (meta.lookingAt()) open.deltas().put("Metaspace", new Delta(mb(meta.group(1)), mb(meta.group(2))));
         }
 
         ParsedGcLog finish(long bytes, String hash) {
