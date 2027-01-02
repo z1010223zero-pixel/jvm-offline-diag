@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Jstack counts repeated monitor waits once per thread and excludes conflicting wait targets from cycle detection and contention counts. Pool names and stack frames containing `|` no longer merge distinct unchanged-stack signals.
+- Profile evidence ranges now start at line 1 or later and end no earlier than their start. Equivalent ranges share one evidence ID.
 - Jstack detects duplicate resident thread IDs across hex padding, case and decimal native ID spellings. Failed GC identity and clock checks now describe the conflict.
 - Jstack, GC and profile validators reject partial report structures. Jstack verifies comparable checks and sample counts, and GC reconciles event counts without integer overflow.
 - GC parsing rejects stray durations after heap summaries and ignores malformed region counts and Metaspace sizes. Marker classification ignores decorator text.
