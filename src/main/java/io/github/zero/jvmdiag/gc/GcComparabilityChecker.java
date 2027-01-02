@@ -75,12 +75,15 @@ final class GcComparabilityChecker {
         String identityDetail = !bootEpochConsistent
                 ? "Paired wall-clock vs uptime boot-epoch drift " + Math.round(bootEpochDriftMs)
                   + "ms exceeds 2000ms tolerance (possible JVM restart, PID reuse, or wall-clock jump; conservatively refused)"
-                : (multi && !pid && identity)
+                : !identity ? "Conflicting or incomplete PID, JVM version, or identity metadata"
+                : (multi && !pid)
                   ? "Inferred uptime continuity only (not confirmed JVM identity)"
                   : "Consistent PID or uptime continuity and JVM version";
         String clockDetail = !bootEpochConsistent
                 ? "Paired wall-clock vs uptime boot-epoch drift " + Math.round(bootEpochDriftMs)
                   + "ms exceeds 2000ms tolerance (conservatively refused without claiming separate physical JVM proof)"
+                : !ordered ? "Timestamp or uptime regressed within or across GC files"
+                : window.exactMs() == null ? "No shared clock for the GC window"
                 : "Chronological file order on available clocks and paired clock consistency within 2000ms tolerance";
         if (duplicate) clockDetail += ". Duplicate GC summary across rotations";
         var checks = List.of(

@@ -20,15 +20,20 @@ public final class GcSemanticValidator {
 
     public List<String> validate(GcReport r, int cap) {
         if (r == null) return List.of("Missing GC report");
+        if (!GcReport.SCHEMA_VERSION.equals(r.schemaVersion()) || !GcReport.SOURCE_TYPE.equals(r.sourceType())
+                || r.inputs() == null || r.evidence() == null || r.refusals() == null
+                || r.confirmedFacts() == null || r.signals() == null || r.parseWarnings() == null)
+            return List.of("Missing or invalid GC report fields");
         var errors = new ArrayList<String>();
         var lines = new HashMap<String, Integer>();
         for (var input : r.inputs()) {
+            if (input == null) return List.of("Missing GC input");
             String id = input.sourceFileId();
             if (id == null || !id.matches("g[0-9]+") || lines.put(id, input.lineCount()) != null)
                 errors.add("Invalid or duplicate source_file_id");
         }
         r.evidence().forEach((key, item) -> {
-            if (item == null || !key.matches("ev-[a-z0-9-]+") || !key.equals(item.evidenceId())) {
+            if (item == null || key == null || !key.matches("ev-[a-z0-9-]+") || !key.equals(item.evidenceId())) {
                 errors.add("Invalid evidence_id");
                 return;
             }
@@ -41,10 +46,12 @@ public final class GcSemanticValidator {
         });
         var codes = new HashSet<String>();
         for (var ref : r.refusals()) {
+            if (ref == null || ref.code() == null) return List.of("Invalid GC refusal");
             codes.add(ref.code());
             refs(r, ref.evidenceIds(), false, errors);
         }
         for (var f : r.confirmedFacts()) {
+            if (f == null || f.code() == null) return List.of("Invalid GC fact");
             refs(r, f.evidenceIds(), true, errors);
             if (!FACTS.contains(f.code()) || (f.summary() + f.details()).toLowerCase(Locale.ROOT).contains("leak")) {
                 errors.add("Unsupported confirmed fact");
@@ -53,6 +60,7 @@ public final class GcSemanticValidator {
             }
         }
         for (var s : r.signals()) {
+            if (s == null) return List.of("Missing GC signal");
             refs(r, s.evidenceIds(), true, errors);
             if (!"SUSPECTED_SUSTAINED_GROWTH_REQUIRES_VERIFICATION".equals(s.code())
                     || s.details() == null || !Boolean.FALSE.equals(s.details().get("leak_confirmed"))) {
@@ -62,8 +70,19 @@ public final class GcSemanticValidator {
             }
         }
         if (r.summary() != null) {
+            var summary = r.summary();
+            if (summary.series() == null || summary.gcCausesTop() == null
+                    || summary.gcCausesTop().stream().anyMatch(Objects::isNull))
+                return List.of("Missing GC summary lists");
+            if (summary.completeEvents() < 0 || summary.incompleteEvents() < 0
+                    || (long) summary.completeEvents() + summary.incompleteEvents() != summary.totalEventsParsed())
+                errors.add("Invalid GC event counts");
+            long groupedEvents = 0;
             var types = new HashSet<String>();
             for (var series : r.summary().series()) {
+                if (series == null || series.gcEventType() == null) return List.of("Invalid GC series");
+                if (series.eventCount() <= 0) errors.add("Invalid GC series count");
+                groupedEvents += series.eventCount();
                 refs(r, series.sampleEvidenceIds(), false, errors);
                 if (invalid(series.pauseMsMin()) || invalid(series.pauseMsP50()) || invalid(series.pauseMsP95())
                         || invalid(series.pauseMsMax()) || invalid(series.pauseMsTotal())
@@ -83,6 +102,8 @@ public final class GcSemanticValidator {
                     }
                 }
             }
+            if (!summary.series().isEmpty() && groupedEvents != summary.completeEvents())
+                errors.add("GC series counts disagree with complete events");
             Double ratio = r.summary().nonGcPauseTimeRatio();
             Double window = r.summary().observationWindowMs();
             if (invalid(window) || invalid(r.summary().stwPauseTotalMs()))
@@ -190,6 +211,10 @@ public final class GcSemanticValidator {
 
     private static void checkComparison(GcReport r, Set<String> codes, boolean findings, List<String> errors) {
         var c = r.comparability();
+        if (c.status() == null || c.identityProvenance() == null || c.collectorStatus() == null) {
+            errors.add("Missing GC comparability fields");
+            return;
+        }
         boolean failed = c.status().equals("INCOMPARABLE");
         String provenance = c.identityProvenance();
         boolean budgetCompact = r.budgetExceeded();
@@ -225,7 +250,8 @@ public final class GcSemanticValidator {
             default -> false;
         };
         if (!valid || failed != codes.contains("INCOMPARABLE_LOGS")
-                || failed && r.summary() != null && r.summary().nonGcPauseTimeRatio() != null)
+                || failed && (findings || r.summary() != null && (r.summary().nonGcPauseTimeRatio() != null
+                    || !r.summary().series().isEmpty())))
             errors.add("Inconsistent comparability");
         boolean g1 = c.collectorStatus().equals("G1_ONLY");
         if (c.collectorStatus().equals("NON_G1") != codes.contains("UNSUPPORTED_COLLECTOR")

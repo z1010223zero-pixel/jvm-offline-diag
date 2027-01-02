@@ -9,16 +9,20 @@ final class ProfileSemanticValidator {
     }
 
     static void validate(ProfileReport report, int cap, int bytes) {
+        require(report != null && report.confirmed_facts() != null && report.signals() != null
+                && report.inputs() != null && report.refusals() != null && report.evidence() != null
+                && report.parse_warnings() != null);
         require("1.0.0".equals(report.schema_version()) && report.confirmed_facts().isEmpty()
                 && report.signals().isEmpty());
-        boolean flame = report.source_type().equals("flame");
-        require(flame || report.source_type().equals("histo"));
+        boolean flame = "flame".equals(report.source_type());
+        require(flame || "histo".equals(report.source_type()));
         require(report.inputs().size() == 1);
         var input = report.inputs().get(0);
-        require(input.source_file_id().matches(flame ? "f[0-9]+" : "h[0-9]+"));
+        require(input != null && input.source_file_id() != null && input.source_file_id().matches(flame ? "f[0-9]+" : "h[0-9]+"));
         var codes = new HashSet<String>();
         for (var refusal : report.refusals()) {
-            require(refusal.evidence_ids().isEmpty() && codes.add(refusal.code()));
+            require(refusal != null && refusal.code() != null && refusal.evidence_ids() != null
+                    && refusal.evidence_ids().isEmpty() && codes.add(refusal.code()));
         }
         require(flame ? report.confirmed_leak() == null && !codes.contains("RETENTION_UNSUPPORTED")
                 : Boolean.FALSE.equals(report.confirmed_leak()) && report.refusals().contains(ProfileAnalyzer.RETENTION));
@@ -29,11 +33,21 @@ final class ProfileSemanticValidator {
         var summary = report.summary();
         require((summary == null) == (report.budget_exceeded() || codes.contains("INVALID_INPUT")
                 || codes.contains("INPUT_LIMIT_EXCEEDED")));
+        // Validate nested rows before EvidenceIndex traverses their references.
+        if (summary instanceof Flame f) {
+            require(f.top_inclusive() != null && f.top_self() != null);
+            checkRanking(f.top_inclusive(), f.total_samples(), false);
+            checkRanking(f.top_self(), f.total_samples(), true);
+        } else if (summary instanceof Histo h) {
+            require(h.total_evidence_id() != null && h.top_classes() != null
+                    && h.top_classes().stream().allMatch(row -> row != null && row.evidence_id() != null));
+        }
         require(EvidenceIndex.references(summary).equals(report.evidence().keySet()));
         report.evidence().forEach((id, item) -> {
-            require(item != null && id.equals(item.evidence_id()) && input.source_file_id().equals(item.source_file_id()));
+            require(item != null && id != null && id.equals(item.evidence_id()) && input.source_file_id().equals(item.source_file_id()));
             var range = item.raw_line_range();
-            require(range.size() == 2 && range.get(0) >= 1 && range.get(0) <= range.get(1)
+            require(range != null && range.size() == 2 && range.get(0) != null && range.get(1) != null
+                    && range.get(0) >= 1 && range.get(0) <= range.get(1)
                     && range.get(1) <= input.line_count());
             require(id.equals("ev-" + item.source_file_id() + "-" + range.get(0) + "-" + range.get(1)));
         });
@@ -41,9 +55,7 @@ final class ProfileSemanticValidator {
         require(input.file_hash_sha256() != null && summary.size() > 0);
         if (summary instanceof Flame f) {
             require(flame && !codes.contains("TOTAL_MISMATCH") && !f.top_self().isEmpty());
-            require(f.event().matches("cpu|wall|alloc|lock") && !f.unit().isBlank());
-            checkRanking(f.top_inclusive(), f.total_samples(), false);
-            checkRanking(f.top_self(), f.total_samples(), true);
+            require(f.event() != null && f.unit() != null && f.event().matches("cpu|wall|alloc|lock") && !f.unit().isBlank());
         } else if (summary instanceof Histo h) {
             require(!flame && h.totals_reconciled() != codes.contains("TOTAL_MISMATCH"));
             int totalLine = singleLine(report.evidence().get(h.total_evidence_id()));
@@ -73,7 +85,7 @@ final class ProfileSemanticValidator {
     private static void checkRanking(List<Frame> frames, long total, boolean self) {
         long previous = total;
         for (var frame : frames) {
-            require(frame.samples() > 0 && frame.samples() <= previous);
+            require(frame != null && frame.evidence_id() != null && frame.samples() > 0 && frame.samples() <= previous);
             previous = frame.samples();
             if (self) {
                 total -= previous;

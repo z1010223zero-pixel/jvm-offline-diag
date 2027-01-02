@@ -16,6 +16,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.HashSet;
 
 /**
  * Post-sort, post-redaction, post-pruning semantic validator enforcing DOT-001, DOT-002, and DOT-003:
@@ -32,6 +34,8 @@ import java.util.Map;
  */
 public final class SemanticValidator {
 
+    private static final Set<String> REQUIRED_CHECKS = Set.of("UNIQUE_INDEPENDENT_SAMPLES",
+            "JVM_HEADER_MATCH", "TIMESTAMP_MONOTONIC", "TIME_WINDOW_WITHIN_LIMIT", "RESIDENT_THREAD_CONTINUITY");
     private final ObjectMapper mapper;
 
     public SemanticValidator(ObjectMapper mapper) {
@@ -45,18 +49,31 @@ public final class SemanticValidator {
             return errors;
         }
 
+        var comparison = report.comparability();
+        var summary = report.summary();
+        if (!JstackReport.SCHEMA_VERSION.equals(report.schemaVersion()) || !JstackReport.SOURCE_TYPE.equals(report.sourceType())
+                || report.evidence() == null || report.parseWarnings() == null || summary == null
+                || summary.totalThreadsPerDump() == null || summary.threadStatesLatest() == null
+                || summary.lockContentionTop() == null || summary.threadPools() == null
+                || summary.threadPools().stream().anyMatch(java.util.Objects::isNull)
+                || report.confirmedFacts() == null || report.signals() == null || report.refusals() == null
+                || comparison == null || comparison.checks() == null
+                || comparison.checks().stream().anyMatch(c -> c == null || c.check() == null))
+            return List.of("Missing or invalid jstack report fields");
+
         Map<String, InputFileMeta> inputsById = new HashMap<>();
         if (report.inputs() == null || report.inputs().isEmpty()) {
             errors.add("inputs must contain at least one file");
         } else {
             for (InputFileMeta in : report.inputs()) {
+                if (in == null || in.sourceFileId() == null) return List.of("Missing input or source_file_id");
                 if (inputsById.put(in.sourceFileId(), in) != null) {
                     errors.add("duplicate source_file_id in inputs: " + in.sourceFileId());
                 }
             }
         }
 
-        Map<String, EvidenceItem> evMap = report.evidence() != null ? report.evidence() : Map.of();
+        Map<String, EvidenceItem> evMap = report.evidence();
 
         // DOT-001: validate every evidence map entry
         for (Map.Entry<String, EvidenceItem> entry : evMap.entrySet()) {
@@ -66,7 +83,7 @@ public final class SemanticValidator {
                 errors.add("evidence[" + key + "] is null");
                 continue;
             }
-            if (!key.equals(item.evidenceId())) {
+            if (key == null || !key.equals(item.evidenceId())) {
                 errors.add("evidence map key '" + key + "' does not match internal evidence_id '" + item.evidenceId() + "'");
             }
             InputFileMeta src = inputsById.get(item.sourceFileId());
@@ -91,6 +108,7 @@ public final class SemanticValidator {
         if (report.confirmedFacts() != null) {
             for (int i = 0; i < report.confirmedFacts().size(); i++) {
                 ConfirmedFact fact = report.confirmedFacts().get(i);
+                if (fact == null || fact.code() == null) return List.of("Invalid confirmed fact");
                 if (fact.evidenceIds() == null || fact.evidenceIds().isEmpty()) {
                     errors.add("confirmed_facts[" + i + "] (" + fact.code() + ") has empty evidence_ids");
                 } else {
@@ -103,8 +121,14 @@ public final class SemanticValidator {
         if (report.signals() != null) {
             for (int i = 0; i < report.signals().size(); i++) {
                 Signal sig = report.signals().get(i);
+                if (sig == null || sig.code() == null) return List.of("Invalid signal");
                 if ("UNCHANGED_STACK_ACROSS_SAMPLES".equals(sig.code())) {
                     hasUnchangedSignal = true;
+                    Object count = sig.details() == null ? null : sig.details().get("sample_count");
+                    if (!(count instanceof Integer || count instanceof Long)
+                            || ((Number) count).longValue() != inputsById.size()
+                            || !"COMPARABLE".equals(comparison.status()))
+                        errors.add("Invalid unchanged stack sample_count or comparability");
                 }
                 if (sig.evidenceIds() == null || sig.evidenceIds().isEmpty()) {
                     errors.add("signals[" + i + "] (" + sig.code() + ") has empty evidence_ids");
@@ -134,6 +158,8 @@ public final class SemanticValidator {
         if (report.refusals() != null) {
             for (int i = 0; i < report.refusals().size(); i++) {
                 Refusal ref = report.refusals().get(i);
+                if (ref == null || ref.code() == null || ref.evidenceIds() == null)
+                    return List.of("Invalid refusal");
                 if ("INCOMPARABLE_DUMPS".equals(ref.code())) {
                     hasIncomparableRefusal = true;
                 }
@@ -151,6 +177,7 @@ public final class SemanticValidator {
         if (report.summary() != null && report.summary().lockContentionTop() != null) {
             for (int i = 0; i < report.summary().lockContentionTop().size(); i++) {
                 LockContentionItem item = report.summary().lockContentionTop().get(i);
+                if (item == null) return List.of("Missing lock contention item");
                 if (item.evidenceIds() == null || item.evidenceIds().isEmpty()) {
                     errors.add("summary.lock_contention_top[" + i + "] has empty evidence_ids");
                 } else {
@@ -163,8 +190,11 @@ public final class SemanticValidator {
         if (report.comparability() != null) {
             String status = report.comparability().status();
             String prov = report.comparability().identityProvenance();
-            if ("SINGLE_DUMP".equals(status) && !ComparabilityChecker.PROVENANCE_SINGLE_DUMP.equals(prov)) {
-                errors.add("comparability.status is SINGLE_DUMP but identity_provenance is '" + prov + "'");
+            if (!"INCOMPARABLE".equals(status) && hasIncomparableRefusal)
+                errors.add("Unexpected INCOMPARABLE_DUMPS refusal");
+            if ("SINGLE_DUMP".equals(status)) {
+                if (inputsById.size() != 1 || !ComparabilityChecker.PROVENANCE_SINGLE_DUMP.equals(prov))
+                    errors.add("Invalid SINGLE_DUMP inputs or identity_provenance");
             } else if ("INCOMPARABLE".equals(status)) {
                 if (!ComparabilityChecker.PROVENANCE_UNVERIFIED.equals(prov)) {
                     errors.add("comparability.status is INCOMPARABLE but identity_provenance is '" + prov + "'");
@@ -176,10 +206,20 @@ public final class SemanticValidator {
                     errors.add("comparability.status is INCOMPARABLE; UNCHANGED_STACK_ACROSS_SAMPLES signal is forbidden");
                 }
             } else if ("COMPARABLE".equals(status)) {
+                var seen = new HashSet<String>();
+                for (var check : comparison.checks()) {
+                    if (!seen.add(check.check()) || !check.passed())
+                        errors.add("COMPARABLE has a repeated or failed check");
+                }
+                if (inputsById.size() < 2 || !seen.containsAll(REQUIRED_CHECKS)
+                        || ComparabilityChecker.PROVENANCE_EXPLICIT.equals(prov) && !seen.contains("CAPTURE_SESSION_IDENTITY"))
+                    errors.add("COMPARABLE requires multiple inputs and complete checks");
                 if (!ComparabilityChecker.PROVENANCE_EXPLICIT.equals(prov)
                         && !ComparabilityChecker.PROVENANCE_INFERRED.equals(prov)) {
                     errors.add("comparability.status is COMPARABLE but identity_provenance is '" + prov + "'");
                 }
+            } else {
+                errors.add("Unknown comparability status");
             }
         }
         if (hasIncomparableRefusal && hasUnchangedSignal) {

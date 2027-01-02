@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Jstack detects duplicate resident thread IDs across hex padding, case and decimal native ID spellings. Failed GC identity and clock checks now describe the conflict.
+- Jstack, GC and profile validators reject partial report structures. Jstack verifies comparable checks and sample counts, and GC reconciles event counts without integer overflow.
 - GC parsing rejects stray durations after heap summaries and ignores malformed region counts and Metaspace sizes. Marker classification ignores decorator text.
 - Jstack ignores incomplete stack frames when comparing threads and reports the affected line. Histograms reject malformed JVM array descriptors before ranking.
 - Bundle correlation rejects empty method suffixes when matching profile classes. Bundle validation rejects links to refused reports and malformed compact refusals even when the byte count matches.
