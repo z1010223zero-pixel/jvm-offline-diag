@@ -465,3 +465,15 @@ DOT001–025原状态除上述三项限定通过外不变，#1–7维持限定�
 - DOT027 tracker同步为限定VERIFIED；DOT001–028原范围均限定VERIFIED，#1–7维持结案。未发现本轮新增确定P1/P2。真实Coding Agent及Phase2/3整体独立验收仍PARTIAL，旧v0.2.0发布资产摘要不变。
 
 仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
+
+
+## 审核记录 042 · 2027-01-02（UTC+8） — GC trend threshold and external process controls
+
+审核对象：main历史快照 `af2d1fe38ebee494157e6affb4766e7ade9849cd`（相对041向前3、落后0，7文件）。独立模型 GPT-6.2 Astra Ultra。[CI53250814848](https://github.com/z1010223zero-pixel/jvm-offline-diag/actions/runs/53250814848) JDK17 job164907434085、JDK21 job164907434253各517/517，零失败/错误/跳过；GcTrendAndComparabilityEdgeMatrixTest各10/10。JDK17 9输入/12负控、JDK21 13输入（含1派生）/20负控及真实VT carrier控制通过。artifact18446184034/17274B SHA256 99569e3d7ba8ff82de7e851256f0aa987426011af9f5fdf217e887421bf3ffcc（元数据、日志，未解包）。写前main已正常向前到bc903abd（另一个测试变更，CI进行中），该新快照待下一轮，不给当前新HEAD背书。
+
+- DOT027原范围继续VERIFIED，ci.yml:83–110 新增JDK17构建后实际三个独立java -jar gc进程，分别相接、正间隙、微重叠，schema及Python关键语义断言全部通过；这不是本次独立本地执行，也不是JDK21三次外部进程或原发布JAR。
+- GcSemanticValidator:55–92,117–121,169–184 补充有限非负/有限量值及share/ratio边界检查；GcTrendAndComparabilityEdgeMatrixTest 验证逆序、单事件/零暂停、并发周期、四种collector配对、长uptime、小数时长、近20%增长、大堆量、非法token、报告字段变异及预算。限定合成控制，不证明任意语义篡改或真实采集全覆盖。
+- **DOT-029 P2 OPEN — GC heap growth threshold precision across units.** GcTrendAnalyzer:24–31 现在根据已转换为double的显示端点转BigDecimal；GcLogParser:99–101,379–382 仍先将原始堆量转成double MiB。整数B单位合成端点100000025B与120000030B恰好增长20%且差约19.07349 MiB（超过16 MiB门槛）；转换后端点的短十进制95.36745548248291与114.44094657897949，后者的5倍比前者的6倍少0.00000000000001，仍可能漏报符合边界的增长信号。建议同一G1 mixed序列4个严格递增样本（before125M、capacity128M、after依次原整数B端点、101M、106M、末整数B端点）作为回归，保留原堆量token与单位做准确计算，另加跨单位等价与刚低于门槛的控制。现有M→M样本确实改善，但不能泛化原始单位精度。独立算术和源码推导，未运行新CLI反例、未观察真实误诊；不是已确认内存泄漏。
+- DOT028 tracker同步，DOT001–028原范围限定VERIFIED，#1–7维持结案。ROADMAP明确Phase2/3已实现但待独立验收，真实Coding Agent仍PARTIAL；旧v0.2.0 tag/资产摘要未变。
+
+仅维护审计文档，未执行项目、触发CI、修改main/Issue/release。
